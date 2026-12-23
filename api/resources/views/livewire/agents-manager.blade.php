@@ -41,12 +41,11 @@
                             <x-text-input wire:model="role_title" id="role_title" type="text" class="mt-1.5 block w-full" placeholder="Booking & Reception Desk" />
                         </div>
                         <div>
-                            <x-input-label for="language" value="Primary Language Style" />
-                            <select wire:model="language" id="language" class="mt-1.5 block w-full rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-900/80 dark:text-slate-100 text-sm">
-                                <option value="English / Hinglish">English / Hinglish (Auto-Match)</option>
-                                <option value="Hindi / Hinglish">Hindi / Hinglish</option>
-                                <option value="English (India)">English (India)</option>
-                                <option value="Marathi / Hinglish">Marathi / Hinglish</option>
+                            <x-input-label for="language" value="Primary Indian Language" />
+                            <select wire:model.live="language" id="language" class="mt-1.5 block w-full rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-900/80 dark:text-slate-100 text-sm">
+                                @foreach ($languageOptions as $langKey => $langLabel)
+                                    <option value="{{ $langKey }}">{{ $langLabel }}</option>
+                                @endforeach
                             </select>
                         </div>
                     </div>
@@ -55,21 +54,25 @@
                         <div>
                             <x-input-label for="tts_engine" value="Speech Synthesis Engine" />
                             <select wire:model="tts_engine" id="tts_engine" class="mt-1.5 block w-full rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-900/80 dark:text-slate-100 text-sm">
-                                <option value="gemini_tts">Gemini Neural TTS (Most Natural)</option>
-                                <option value="macos_say">macOS Local Voice (Ultra-Fast)</option>
+                                <option value="gemini_tts">Gemini Neural TTS (All 22+ Indian Languages)</option>
+                                <option value="macos_say">macOS Local Indian Voices (Ultra-Fast)</option>
                             </select>
                         </div>
                         <div>
                             <x-input-label for="voice_name" value="Voice Profile" />
                             <select wire:model="voice_name" id="voice_name" class="mt-1.5 block w-full rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-900/80 dark:text-slate-100 text-sm">
-                                <option value="Aoede">Aoede (Warm Female Neural)</option>
-                                <option value="Kore">Kore (Clear Female Neural)</option>
-                                <option value="Puck">Puck (Energetic Male Neural)</option>
-                                <option value="Charon">Charon (Calm Male Neural)</option>
-                                <option value="Fenrir">Fenrir (Deep Male Neural)</option>
-                                <option value="Zephyr">Zephyr (Bright Neutral Neural)</option>
+                                <option value="Aoede">Aoede (Warm Female Neural — Pan-India)</option>
+                                <option value="Kore">Kore (Clear Female Neural — Pan-India)</option>
+                                <option value="Puck">Puck (Energetic Male Neural — Pan-India)</option>
+                                <option value="Charon">Charon (Calm Male Neural — Pan-India)</option>
+                                <option value="Fenrir">Fenrir (Deep Male Neural — Pan-India)</option>
+                                <option value="Zephyr">Zephyr (Bright Neutral Neural — Pan-India)</option>
                                 <option value="Rishi">Rishi (macOS Indian English)</option>
-                                <option value="Lekha">Lekha (macOS Indian Hindi)</option>
+                                <option value="Lekha">Lekha (macOS Hindi / Devanagari)</option>
+                                <option value="Vani">Vani (macOS Tamil)</option>
+                                <option value="Geeta">Geeta (macOS Telugu)</option>
+                                <option value="Soumya">Soumya (macOS Kannada)</option>
+                                <option value="Piya">Piya (macOS Bengali / Assamese)</option>
                             </select>
                         </div>
                         <div>
@@ -83,7 +86,12 @@
                     </div>
 
                     <div>
-                        <x-input-label for="greeting_message" value="Opening Greeting Spoken on Pickup (supports {name})" />
+                        <div class="flex items-center justify-between">
+                            <x-input-label for="greeting_message" value="Opening Greeting Spoken on Pickup (supports {name})" />
+                            <button wire:click="applySampleGreeting" type="button" class="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline">
+                                Insert Native Greeting for {{ $language }}
+                            </button>
+                        </div>
                         <textarea wire:model="greeting_message" id="greeting_message" rows="2" class="mt-1.5 block w-full rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-900/80 dark:text-slate-100 text-sm" required></textarea>
                         <x-input-error :messages="$errors->get('greeting_message')" class="mt-1" />
                     </div>

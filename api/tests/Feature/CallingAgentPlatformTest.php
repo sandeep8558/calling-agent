@@ -90,4 +90,31 @@ class CallingAgentPlatformTest extends TestCase
             $this->actingAs($user)->get($uri)->assertOk();
         }
     }
+
+    public function test_pan_india_languages_catalog_and_per_call_language_override(): void
+    {
+        $this->seed();
+        $languages = \App\Support\IndianLanguages::all();
+        $this->assertGreaterThanOrEqual(25, count($languages));
+        $this->assertArrayHasKey('Marathi (मराठी)', $languages);
+        $this->assertArrayHasKey('Tamil (தமிழ்)', $languages);
+        $this->assertArrayHasKey('Gujarati (गुजराती)', $languages);
+        $this->assertArrayHasKey('Bengali (বাংলা)', $languages);
+        $this->assertArrayHasKey('Telugu (తెలుగు)', $languages);
+
+        $user = User::where('mobile', '9664588677')->firstOrFail();
+        $setting = AiSetting::current();
+
+        $resp = $this->actingAs($user, 'sanctum')->postJson('/api/calls', [
+            'phone_number' => '9664588677',
+            'contact_name' => 'Sandeep Rathod',
+            'language' => 'Marathi (मराठी)',
+        ]);
+        $resp->assertCreated()->assertJsonPath('call.language', 'Marathi (मराठी)');
+
+        $hb = $this->withHeaders(['X-Bridge-Token' => $setting->bridge_token])
+            ->postJson('/api/bridge/heartbeat', ['modem_connected' => true]);
+
+        $hb->assertOk()->assertJsonPath('next_outbound_call.language', 'Marathi (मराठी)');
+    }
 }

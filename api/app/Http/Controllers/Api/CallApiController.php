@@ -29,6 +29,7 @@ class CallApiController extends Controller
         $validated = $request->validate([
             'phone_number' => ['required', 'string', 'min:10', 'max:20'],
             'contact_name' => ['nullable', 'string', 'max:255'],
+            'language' => ['nullable', 'string', 'max:80'],
             'context_notes' => ['nullable', 'string', 'max:2000'],
             'voice_agent_id' => ['nullable', 'exists:voice_agents,id'],
         ]);
@@ -38,6 +39,7 @@ class CallApiController extends Controller
             ?? $setting->default_agent_id
             ?? VoiceAgent::query()->where('is_default', true)->value('id')
             ?? VoiceAgent::query()->value('id');
+        $agent = VoiceAgent::find($agentId);
 
         $digits = preg_replace('/\D+/', '', $validated['phone_number']);
         $shortDigits = strlen($digits) > 10 ? substr($digits, -10) : $digits;
@@ -52,6 +54,7 @@ class CallApiController extends Controller
             'direction' => 'outbound',
             'phone_number' => $validated['phone_number'],
             'contact_name' => $validated['contact_name'] ?? $contact?->name,
+            'language' => $validated['language'] ?? $contact?->preferred_language ?? $agent?->language,
             'context_notes' => $validated['context_notes'] ?? $contact?->context_notes,
             'status' => 'queued',
             'outcome' => 'ongoing',

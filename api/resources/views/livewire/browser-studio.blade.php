@@ -10,6 +10,7 @@
         <div
             x-data="{
                 agentId: '{{ $selectedAgentId }}',
+                language: '',
                 contactName: '{{ addslashes(auth()->user()->name) }}',
                 callId: null,
                 active: false,
@@ -43,7 +44,7 @@
                                 'Accept': 'application/json',
                                 'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content
                             },
-                            body: JSON.stringify({ voice_agent_id: this.agentId, contact_name: this.contactName })
+                            body: JSON.stringify({ voice_agent_id: this.agentId, contact_name: this.contactName, language: this.language })
                         });
                         const data = await r.json();
                         if (!r.ok) throw new Error(data.message || 'Failed to start session');
@@ -160,6 +161,16 @@
                     <select x-model="agentId" :disabled="active" class="mt-1.5 block w-full rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-900 text-sm">
                         @foreach ($agents as $ag)
                             <option value="{{ $ag->id }}">{{ $ag->name }} ({{ $ag->voice_name }})</option>
+                        @endforeach
+                    </select>
+                </div>
+
+                <div>
+                    <label class="block text-xs font-semibold text-slate-600 dark:text-slate-400">Spoken Indian Language</label>
+                    <select x-model="language" :disabled="active" class="mt-1.5 block w-full rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-900 text-sm">
+                        <option value="">— Agent Default —</option>
+                        @foreach ($languageOptions as $langKey => $langLabel)
+                            <option value="{{ $langKey }}">{{ $langLabel }}</option>
                         @endforeach
                     </select>
                 </div>

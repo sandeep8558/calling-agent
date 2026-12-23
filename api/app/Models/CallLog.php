@@ -16,6 +16,7 @@ class CallLog extends Model
         'direction',
         'phone_number',
         'contact_name',
+        'language',
         'context_notes',
         'status',
         'outcome',

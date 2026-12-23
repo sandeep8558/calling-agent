@@ -12,6 +12,7 @@ class Contact extends Model
         'phone',
         'email',
         'company',
+        'preferred_language',
         'tags',
         'context_notes',
         'status',

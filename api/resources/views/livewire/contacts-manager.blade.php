@@ -52,10 +52,19 @@
                             <x-text-input wire:model="company" id="c_company" type="text" class="mt-1.5 block w-full" />
                         </div>
                     </div>
-                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div class="grid grid-cols-1 sm:grid-cols-4 gap-4">
                         <div>
                             <x-input-label for="c_email" value="Email" />
                             <x-text-input wire:model="email" id="c_email" type="email" class="mt-1.5 block w-full" />
+                        </div>
+                        <div>
+                            <x-input-label for="c_lang" value="Preferred Indian Language" />
+                            <select wire:model="preferred_language" id="c_lang" class="mt-1.5 block w-full rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-900 text-sm">
+                                <option value="">— Agent Default / Auto —</option>
+                                @foreach ($languageOptions as $langKey => $langLabel)
+                                    <option value="{{ $langKey }}">{{ $langLabel }}</option>
+                                @endforeach
+                            </select>
                         </div>
                         <div>
                             <x-input-label for="c_tags" value="Tags" />

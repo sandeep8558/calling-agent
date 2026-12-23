@@ -3,6 +3,7 @@
 namespace App\Livewire;
 
 use App\Models\VoiceAgent;
+use App\Support\IndianLanguages;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
 
@@ -24,6 +25,7 @@ class BrowserStudio extends Component
     {
         return view('livewire.browser-studio', [
             'agents' => VoiceAgent::query()->where('is_active', true)->orderByDesc('is_default')->get(),
+            'languageOptions' => IndianLanguages::options(),
         ]);
     }
 }

@@ -6,6 +6,7 @@ use App\Models\AiSetting;
 use App\Models\CallLog;
 use App\Models\Contact;
 use App\Models\VoiceAgent;
+use App\Support\IndianLanguages;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
@@ -22,6 +23,7 @@ class ContactsManager extends Component
     public string $phone = '';
     public string $email = '';
     public string $company = '';
+    public string $preferred_language = '';
     public string $tags = '';
     public string $context_notes = '';
     public string $status = 'new';
@@ -38,7 +40,7 @@ class ContactsManager extends Component
 
     public function openCreate(): void
     {
-        $this->reset(['editingId', 'name', 'phone', 'email', 'company', 'tags', 'context_notes']);
+        $this->reset(['editingId', 'name', 'phone', 'email', 'company', 'preferred_language', 'tags', 'context_notes']);
         $this->status = 'new';
         $this->showForm = true;
     }
@@ -51,6 +53,7 @@ class ContactsManager extends Component
         $this->phone = $c->phone;
         $this->email = (string) $c->email;
         $this->company = (string) $c->company;
+        $this->preferred_language = (string) ($c->preferred_language ?? '');
         $this->tags = (string) $c->tags;
         $this->context_notes = (string) $c->context_notes;
         $this->status = $c->status;
@@ -64,11 +67,13 @@ class ContactsManager extends Component
             'phone' => ['required', 'string', 'min:10', 'max:25'],
             'email' => ['nullable', 'email', 'max:255'],
             'company' => ['nullable', 'string', 'max:255'],
+            'preferred_language' => ['nullable', 'string', 'max:80'],
             'tags' => ['nullable', 'string', 'max:255'],
             'context_notes' => ['nullable', 'string', 'max:2000'],
             'status' => ['required', 'string', 'max:30'],
         ]);
 
+        $validated['preferred_language'] = $validated['preferred_language'] ?: null;
         Contact::query()->updateOrCreate(['id' => $this->editingId], $validated);
         $this->showForm = false;
         session()->flash('msg', 'Contact saved.');
@@ -111,6 +116,8 @@ class ContactsManager extends Component
             ?? VoiceAgent::query()->where('is_default', true)->value('id')
             ?? VoiceAgent::query()->value('id');
 
+        $agent = VoiceAgent::find($agentId);
+
         CallLog::query()->create([
             'voice_agent_id' => $agentId,
             'contact_id' => $contact->id,
@@ -118,6 +125,7 @@ class ContactsManager extends Component
             'direction' => 'outbound',
             'phone_number' => $contact->phone,
             'contact_name' => $contact->name,
+            'language' => $contact->preferred_language ?: $agent?->language,
             'context_notes' => $contact->context_notes,
             'status' => 'queued',
             'outcome' => 'ongoing',
@@ -144,6 +152,7 @@ class ContactsManager extends Component
         return view('livewire.contacts-manager', [
             'contacts' => $contacts,
             'agents' => VoiceAgent::query()->where('is_active', true)->get(),
+            'languageOptions' => IndianLanguages::options(),
         ]);
     }
 }

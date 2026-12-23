@@ -106,6 +106,7 @@ class BridgeController extends Controller
             'direction' => 'inbound',
             'phone_number' => $rawPhone,
             'contact_name' => $contact?->name,
+            'language' => $contact?->preferred_language ?: $agent?->language,
             'context_notes' => $contact?->context_notes,
             'status' => 'in_progress',
             'outcome' => 'ongoing',
@@ -201,15 +202,19 @@ class BridgeController extends Controller
 
     protected function formatCallSpec(CallLog $call, ?VoiceAgent $agent): array
     {
+        $effectiveLanguage = $call->language ?: ($agent?->language ?? 'Auto-Detect (All Indian Languages)');
+
         return [
             'id' => $call->id,
             'phone_number' => $call->phone_number,
             'contact_name' => $call->contact_name,
+            'language' => $effectiveLanguage,
             'context_notes' => $call->context_notes,
             'agent' => $agent ? [
                 'id' => $agent->id,
                 'name' => $agent->name,
-                'language' => $agent->language,
+                'language' => $effectiveLanguage,
+                'base_language' => $agent->language,
                 'tts_engine' => $agent->tts_engine,
                 'voice_name' => $agent->voice_name,
                 'greeting_message' => $agent->greeting_message,

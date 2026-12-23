@@ -6,6 +6,7 @@ use App\Models\AiSetting;
 use App\Models\CallLog;
 use App\Models\Contact;
 use App\Models\VoiceAgent;
+use App\Support\IndianLanguages;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
@@ -15,6 +16,7 @@ class CommandCenter extends Component
 {
     public string $phone_number = '9664588677';
     public string $contact_name = 'Sandeep Rathod';
+    public string $call_language = '';
     public string $context_notes = 'Evening 7 PM turf slot booking confirmation.';
     public ?int $voice_agent_id = null;
     public ?int $selected_contact_id = null;
@@ -35,6 +37,7 @@ class CommandCenter extends Component
         if ($contact) {
             $this->phone_number = $contact->phone;
             $this->contact_name = $contact->name;
+            $this->call_language = (string) ($contact->preferred_language ?? '');
             $this->context_notes = (string) ($contact->context_notes ?? '');
         }
     }
@@ -44,10 +47,12 @@ class CommandCenter extends Component
         $this->validate([
             'phone_number' => ['required', 'string', 'min:10', 'max:20'],
             'contact_name' => ['nullable', 'string', 'max:255'],
+            'call_language' => ['nullable', 'string', 'max:80'],
             'context_notes' => ['nullable', 'string', 'max:2000'],
             'voice_agent_id' => ['required', 'exists:voice_agents,id'],
         ]);
 
+        $agent = VoiceAgent::find($this->voice_agent_id);
         $digits = preg_replace('/\D+/', '', $this->phone_number);
         $short = strlen($digits) > 10 ? substr($digits, -10) : $digits;
         $contact = $short !== '' ? Contact::query()->where('phone', 'like', "%{$short}")->first() : null;
@@ -59,6 +64,7 @@ class CommandCenter extends Component
             'direction' => 'outbound',
             'phone_number' => trim($this->phone_number),
             'contact_name' => trim($this->contact_name) ?: $contact?->name,
+            'language' => trim($this->call_language) ?: ($contact?->preferred_language ?: $agent?->language),
             'context_notes' => trim($this->context_notes) ?: $contact?->context_notes,
             'status' => 'queued',
             'outcome' => 'ongoing',
@@ -96,6 +102,7 @@ class CommandCenter extends Component
             'setting' => $setting,
             'workerOnline' => $setting->isWorkerOnline(),
             'agents' => VoiceAgent::query()->where('is_active', true)->orderByDesc('is_default')->get(),
+            'languageOptions' => IndianLanguages::options(),
             'contacts' => Contact::query()->orderBy('name')->limit(50)->get(),
             'liveCall' => $liveCall,
             'recentCalls' => CallLog::with('agent')->latest()->limit(8)->get(),

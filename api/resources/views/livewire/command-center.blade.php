@@ -192,14 +192,26 @@
                         <x-input-error :messages="$errors->get('voice_agent_id')" class="mt-1" />
                     </div>
 
-                    <div>
-                        <x-input-label for="selected_contact_id" value="Quick-Fill from Saved Contact (Optional)" />
-                        <select wire:model.live="selected_contact_id" id="selected_contact_id" class="mt-1.5 block w-full rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-900/80 dark:text-slate-100 text-sm focus:border-indigo-500 focus:ring-indigo-500">
-                            <option value="">— Custom Number / Manual Entry —</option>
-                            @foreach ($contacts as $c)
-                                <option value="{{ $c->id }}">{{ $c->name }} ({{ $c->phone }})</option>
-                            @endforeach
-                        </select>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                            <x-input-label for="selected_contact_id" value="Quick-Fill Contact (Optional)" />
+                            <select wire:model.live="selected_contact_id" id="selected_contact_id" class="mt-1.5 block w-full rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-900/80 dark:text-slate-100 text-sm focus:border-indigo-500 focus:ring-indigo-500">
+                                <option value="">— Manual Entry —</option>
+                                @foreach ($contacts as $c)
+                                    <option value="{{ $c->id }}">{{ $c->name }} ({{ $c->phone }})</option>
+                                @endforeach
+                            </select>
+                        </div>
+
+                        <div>
+                            <x-input-label for="call_language" value="Spoken Indian Language" />
+                            <select wire:model="call_language" id="call_language" class="mt-1.5 block w-full rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-900/80 dark:text-slate-100 text-sm focus:border-indigo-500 focus:ring-indigo-500">
+                                <option value="">— Use Agent Default —</option>
+                                @foreach ($languageOptions as $langKey => $langLabel)
+                                    <option value="{{ $langKey }}">{{ $langLabel }}</option>
+                                @endforeach
+                            </select>
+                        </div>
                     </div>
 
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">

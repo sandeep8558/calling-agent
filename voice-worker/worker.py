@@ -83,7 +83,8 @@ def run_voice_conversation(
     system_prompt = agent.get("system_prompt") or "You are a polite, helpful AI phone assistant."
     greeting_tpl = agent.get("greeting_message") or "Hello! I am an AI assistant calling to help you today."
     greeting_text = greeting_tpl.replace("{name}", contact_name or "there").replace("  ", " ").strip()
-    language = agent.get("language") or "English / Hinglish"
+    language = call_spec.get("language") or agent.get("language") or "Auto-Detect (All Indian Languages)"
+    base_language = agent.get("base_language") or agent.get("language") or ""
     listen_seconds = float(agent.get("listen_seconds") or settings.get("listen_seconds") or 4.8)
     max_turns = int(agent.get("max_turns") or settings.get("max_turns") or 8)
 
@@ -94,6 +95,10 @@ def run_voice_conversation(
 
     brain = GeminiVoiceBrain(api_key=gemini_key, preferred_model=gemini_model)
     tts = SpeechSynthesizer(api_key=gemini_key, engine=tts_engine, voice=tts_voice)
+
+    if language and base_language and language != base_language and "auto-detect" not in language.lower():
+        print(f"[Lang] Localizing greeting from {base_language!r} -> {language!r}...", flush=True)
+        greeting_text = brain.localize_greeting(greeting_text, target_language=language, base_language=base_language)
 
     abort_requested = False
 

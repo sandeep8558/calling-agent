@@ -17,12 +17,18 @@ class BrowserVoiceController extends Controller
         $request->validate([
             'voice_agent_id' => ['required', 'exists:voice_agents,id'],
             'contact_name' => ['nullable', 'string', 'max:120'],
+            'language' => ['nullable', 'string', 'max:80'],
         ]);
 
         $agent = VoiceAgent::findOrFail($request->integer('voice_agent_id'));
         $settings = AiSetting::current();
         $contactName = trim((string) ($request->input('contact_name') ?: $request->user()?->name ?: 'Friend'));
+        $chosenLanguage = trim((string) ($request->input('language') ?: $agent->language));
+
         $greeting = trim(str_replace('{name}', $contactName, $agent->greeting_message));
+        if ($chosenLanguage !== '' && $chosenLanguage !== $agent->language) {
+            $greeting = $ai->localizeGreeting($greeting, $chosenLanguage, $agent->language);
+        }
 
         $callLog = CallLog::query()->create([
             'voice_agent_id' => $agent->id,
@@ -30,6 +36,7 @@ class BrowserVoiceController extends Controller
             'direction' => 'web_test',
             'phone_number' => 'Browser Mic',
             'contact_name' => $contactName,
+            'language' => $chosenLanguage,
             'status' => 'in_progress',
             'outcome' => 'ongoing',
             'started_at' => now(),
@@ -54,6 +61,7 @@ class BrowserVoiceController extends Controller
 
         return response()->json([
             'call_id' => $callLog->id,
+            'language' => $chosenLanguage,
             'greeting' => $greeting,
             'audio_data_uri' => $audioUri,
         ]);
@@ -78,7 +86,8 @@ class BrowserVoiceController extends Controller
             history: $history,
             userText: $request->input('text'),
             audioBase64: $request->input('audio_base64'),
-            audioMimeType: $request->input('mime_type', 'audio/webm')
+            audioMimeType: $request->input('mime_type', 'audio/webm'),
+            languageOverride: $callLog->language ?: $agent->language
         );
 
         if ($res['caller_transcript'] !== '') {

@@ -4,6 +4,7 @@ namespace App\Livewire;
 
 use App\Models\AiSetting;
 use App\Models\VoiceAgent;
+use App\Support\IndianLanguages;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
 
@@ -99,6 +100,11 @@ class AgentsManager extends Component
         AiSetting::current()->update(['default_agent_id' => $agent->id]);
     }
 
+    public function applySampleGreeting(): void
+    {
+        $this->greeting_message = IndianLanguages::sampleGreeting($this->language);
+    }
+
     public function deleteAgent(int $id): void
     {
         if (VoiceAgent::count() <= 1) {
@@ -111,6 +117,7 @@ class AgentsManager extends Component
     {
         return view('livewire.agents-manager', [
             'agents' => VoiceAgent::withCount('callLogs')->orderByDesc('is_default')->latest()->get(),
+            'languageOptions' => IndianLanguages::options(),
         ]);
     }
 }

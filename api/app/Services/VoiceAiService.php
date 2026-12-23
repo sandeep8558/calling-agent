@@ -21,12 +21,56 @@ class VoiceAiService
         'gemini-2.5-flash-preview-tts',
     ];
 
+    public function localizeGreeting(string $greeting, string $targetLanguage, string $baseLanguage = ''): string
+    {
+        if (
+            $targetLanguage === ''
+            || $targetLanguage === $baseLanguage
+            || str_contains(strtolower($targetLanguage), 'auto-detect')
+        ) {
+            return $greeting;
+        }
+
+        $settings = AiSetting::current();
+        $apiKey = $settings->resolvedGeminiKey();
+        if ($apiKey === '') {
+            return $greeting;
+        }
+
+        $prompt = "Adapt and translate this spoken phone call greeting naturally into {$targetLanguage}. "
+            ."Use the natural spoken conversational style and native script of {$targetLanguage} (or Roman Hinglish if Hinglish is requested) so neural Text-to-Speech pronounces it authentically. "
+            ."Return ONLY the translated spoken sentence with no quotes or explanation:\n\n{$greeting}";
+
+        foreach ($this->fallbackModels as $model) {
+            try {
+                $resp = Http::timeout(8)->post(
+                    "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$apiKey}",
+                    [
+                        'contents' => [['parts' => [['text' => $prompt]]]],
+                        'generationConfig' => ['temperature' => 0.3],
+                    ]
+                );
+                if ($resp->successful()) {
+                    $translated = trim((string) data_get($resp->json(), 'candidates.0.content.parts.0.text', ''));
+                    if ($translated !== '') {
+                        return trim($translated, "\"' \n\r");
+                    }
+                }
+            } catch (\Throwable) {
+                continue;
+            }
+        }
+
+        return $greeting;
+    }
+
     public function converse(
         VoiceAgent $agent,
         array $history,
         ?string $userText = null,
         ?string $audioBase64 = null,
-        ?string $audioMimeType = 'audio/webm'
+        ?string $audioMimeType = 'audio/webm',
+        ?string $languageOverride = null
     ): array {
         $settings = AiSetting::current();
         $apiKey = $settings->resolvedGeminiKey();
@@ -35,28 +79,37 @@ class VoiceAiService
             throw new \RuntimeException('Gemini API key is not configured in Settings.');
         }
 
+        $targetLanguage = trim((string) ($languageOverride ?: $agent->language ?: 'Auto-Detect (All Indian Languages)'));
+        $isAuto = str_contains(strtolower($targetLanguage), 'auto-detect');
+
+        $languageRule = $isAuto
+            ? 'Automatically detect whichever Indian language the caller speaks (Hindi, Hinglish, Marathi, Gujarati, Bengali, Tamil, Telugu, Kannada, Malayalam, Punjabi, Odia, Assamese, Urdu, Konkani, Nepali, Maithili, Sindhi, Kashmiri, Dogri, Manipuri, Bodo, Santali, Sanskrit, or Indian English) and reply fluently in that exact same language using its natural spoken script.'
+            : "Speak primarily in {$targetLanguage} using its natural conversational spoken phrasing and native script (so neural TTS pronounces every word authentically). If the caller switches to another Indian language mid-call, accommodate them smoothly.";
+
         $transcriptSoFar = collect($history)
             ->take(-12)
             ->map(fn (array $m) => ($m['role'] === 'agent' ? 'Agent' : 'Caller').': '.$m['content'])
             ->implode("\n");
 
         $instruction = <<<PROMPT
-You are a real-time AI Phone Calling Agent in a live voice conversation.
+You are a real-time AI Phone Calling Agent in India conducting a live voice conversation.
 Agent Name: {$agent->name}
 Agent Instructions:
 {$agent->system_prompt}
 
-Preferred Language Style: {$agent->language} (match the user's language naturally — English, Hindi, or Hinglish).
+Language Directive ({$targetLanguage}):
+{$languageRule}
 
 Conversation So Far:
 {$transcriptSoFar}
 
 Respond strictly in JSON with these keys:
-- "caller_transcript": Exact words the caller said (if text input was given, echo it cleanly; if audio was given, transcribe it accurately).
-- "agent_reply": Your next spoken reply (1 to 2 natural, warm, concise sentences suitable for speaking aloud on a phone call; no markdown or emojis).
+- "caller_transcript": Exact words the caller said in their language (if text input was given, echo it cleanly; if audio was given, transcribe it accurately).
+- "agent_reply": Your next spoken reply in the appropriate Indian language (1 to 2 natural, warm, concise sentences suitable for speaking aloud on a phone call; no markdown, no bullets, no emojis).
+- "detected_language": Name of the language the caller spoke (e.g., "Hindi", "Marathi", "Tamil", "Hinglish", "English").
 - "end_call": boolean (true if the user says goodbye or the task is complete).
 - "outcome": one of "ongoing", "interested", "completed", "callback_requested", "not_interested".
-- "summary": 1-sentence call summary so far.
+- "summary": 1-sentence English call summary so far.
 PROMPT;
 
         $parts = [['text' => $instruction]];
@@ -119,6 +172,7 @@ PROMPT;
         return [
             'caller_transcript' => trim((string) ($parsed['caller_transcript'] ?? $userText ?? '')),
             'agent_reply' => $replyText,
+            'detected_language' => (string) ($parsed['detected_language'] ?? $targetLanguage),
             'end_call' => (bool) ($parsed['end_call'] ?? false),
             'outcome' => (string) ($parsed['outcome'] ?? 'ongoing'),
             'summary' => (string) ($parsed['summary'] ?? ''),

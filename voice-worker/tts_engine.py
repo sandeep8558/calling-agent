@@ -17,8 +17,22 @@ GEMINI_TTS_MODELS = [
 ]
 
 
-def _has_devanagari(text: str) -> bool:
-    return any("\u0900" <= ch <= "\u097f" for ch in text)
+def _detect_macos_indian_voice(text: str, preferred_voice: str = "") -> str:
+    if preferred_voice in {"Rishi", "Lekha", "Vani", "Geeta", "Soumya", "Piya"}:
+        return preferred_voice
+    for ch in text:
+        cp = ord(ch)
+        if 0x0900 <= cp <= 0x097F:  # Devanagari (Hindi, Marathi, Konkani, Nepali, Maithili, Sanskrit, Dogri, Bodo, Sindhi)
+            return "Lekha"
+        if 0x0980 <= cp <= 0x09FF:  # Bengali, Assamese, Manipuri
+            return "Piya"
+        if 0x0B80 <= cp <= 0x0BFF:  # Tamil
+            return "Vani"
+        if 0x0C00 <= cp <= 0x0C7F:  # Telugu
+            return "Geeta"
+        if 0x0C80 <= cp <= 0x0CFF:  # Kannada
+            return "Soumya"
+    return "Rishi"
 
 
 def normalize_to_quectel_8k_wav(source_wav_path: str) -> Tuple[bytes, float]:
@@ -130,7 +144,7 @@ class SpeechSynthesizer:
         raise RuntimeError(f"Gemini TTS failed: {last_err}")
 
     def _synthesize_macos_say(self, text: str) -> Tuple[bytes, float]:
-        mac_voice = "Lekha" if (_has_devanagari(text) or self.voice == "Lekha") else "Rishi"
+        mac_voice = _detect_macos_indian_voice(text, self.voice)
         with tempfile.NamedTemporaryFile(suffix=".aiff", delete=False) as tf:
             aiff_path = tf.name
 
