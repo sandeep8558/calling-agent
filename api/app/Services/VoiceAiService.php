@@ -94,15 +94,16 @@ class VoiceAiService
             ->implode("\n");
 
         $istNow = now('Asia/Kolkata')->format('Y-m-d H:i:s (l)');
-        $rescheduleFields = '"reschedule_at" (strict "YYYY-MM-DD HH:MM:SS" 24-hour IST timestamp if caller asks to reschedule/call back later, else ""), "reschedule_reason"';
-
         $workflow = $agent->workflow_type ?: 'general';
-        $extractionSchema = match ($workflow) {
-            'onboarding' => '"extracted_data": object with keys {"owner_name", "turf_name", "city", "sports", "surface_type", "operating_hours", "weekday_price", "weekend_price", "send_whatsapp_invite" (boolean), '.$rescheduleFields.'}',
-            'marketing' => '"extracted_data": object with keys {"owner_name", "turf_name", "city", "court_count", "current_booking_method", "callback_time", "send_whatsapp_invite" (boolean), '.$rescheduleFields.'}',
-            'resolution' => '"extracted_data": object with keys {"caller_type" ("player" or "turf_owner"), "issue_category" ("booking", "payment_refund", "cancellation", "payout_wallet", "slot_lock", "onboarding_help", "other"), "booking_reference", "resolution_provided", "needs_escalation" (boolean), "send_whatsapp_invite" (boolean), '.$rescheduleFields.'}',
-            default => '"extracted_data": object with keys {'.$rescheduleFields.'} plus any structured details mentioned by the caller',
-        };
+        $extractionSchema = '"extracted_data": object with keys {'
+            .'"preferred_onboarding_method" ("whatsapp", "on_call", "website", or ""), '
+            .'"on_call_onboarding_complete" (boolean), '
+            .'"request_image_update" (boolean), '
+            .'"owner_name", "turf_name", "city", "sports", "surface_type", "operating_hours", "weekday_price", "weekend_price", '
+            .'"send_whatsapp_invite" (boolean), '
+            .'"caller_type" ("player" or "turf_owner"), "issue_category", "booking_reference", "resolution_provided", "needs_escalation" (boolean), '
+            .'"reschedule_at" (strict "YYYY-MM-DD HH:MM:SS" 24-hour IST timestamp if caller is busy/asks callback, else ""), "reschedule_reason"'
+            .'}';
 
         $instruction = <<<PROMPT
 You are a real-time AI Phone Calling Agent in India conducting a live voice conversation for turf.infoleena.com & crm.infoleena.com.
@@ -114,8 +115,12 @@ Agent Instructions:
 Language Directive ({$targetLanguage}):
 {$languageRule}
 
-CALL RESCHEDULING RULE:
-If the caller says they are busy or asks you to call back later / another day / specific time (in ANY Indian language), politely confirm the callback time in their language, set "outcome": "callback_requested", set "end_call": true, and set extracted_data.reschedule_at to exact "YYYY-MM-DD HH:MM:SS" (24-hour IST relative to Current Date & Time) along with extracted_data.reschedule_reason.
+CALL RESCHEDULING & ONBOARDING RULES:
+- Ask interested turf owners their preferred onboarding method: "whatsapp", "on_call", or "website", and set extracted_data.preferred_onboarding_method.
+- If they choose "on_call", collect turf_name, city, sports, surface_type, operating_hours, weekday_price, and weekend_price one question at a time, then set on_call_onboarding_complete=true and request_image_update=true.
+- If they ask to upload/update turf photos, set request_image_update=true.
+- If busy / callback requested, set outcome="callback_requested", end_call=true, and extracted_data.reschedule_at ("YYYY-MM-DD HH:MM:SS" IST).
+- If line/network issue, set outcome="network_issue" and end_call=true. If not interested, set outcome="not_interested" (or "do_not_call" if explicit) and end_call=true.
 
 Conversation So Far:
 {$transcriptSoFar}
@@ -124,8 +129,8 @@ Respond strictly in JSON with these keys:
 - "caller_transcript": Exact words the caller said in their language (if text input was given, echo it cleanly; if audio was given, transcribe it accurately).
 - "agent_reply": Your next spoken reply in the appropriate Indian language (1 to 2 natural, warm, concise sentences suitable for speaking aloud on a phone call; no markdown, no bullets, no emojis).
 - "detected_language": Name of the language the caller spoke.
-- "end_call": boolean (true if the user says goodbye or the task is complete).
-- "outcome": one of "ongoing", "interested", "completed", "callback_requested", "not_interested".
+- "end_call": boolean (true if the user says goodbye, reschedule agreed, or the task is complete).
+- "outcome": one of "ongoing", "interested", "completed", "callback_requested", "busy", "network_issue", "not_interested", "do_not_call".
 - "summary": 1-sentence English call summary so far.
 - {$extractionSchema}
 PROMPT;

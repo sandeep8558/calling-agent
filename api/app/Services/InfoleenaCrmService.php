@@ -334,6 +334,79 @@ class InfoleenaCrmService
     }
 
     /**
+     * Send a WhatsApp or SMS message directly to a CRM client via crm.infoleena.com (/api/clients/{id}/send-message).
+     */
+    public function sendMessageToClient(int $crmClientId, string $body, string $channel = 'whatsapp'): bool
+    {
+        $resp = $this->crmRequest('POST', "/api/clients/{$crmClientId}/send-message", [
+            'channel' => $channel,
+            'body' => $body,
+        ]);
+
+        return (bool) ($resp && $resp->successful() && $resp->json('status') !== false);
+    }
+
+    /**
+     * Return max follow-up attempts (3 to 5) allowed for a CRM client's conversion segment before marking Churned.
+     */
+    public function maxFollowUpsForSegment(?string $conversionBand): int
+    {
+        $setting = AiSetting::current();
+
+        return match (ucfirst(strtolower(trim((string) $conversionBand)))) {
+            'Hot' => max(1, (int) ($setting->hot_max_followups ?: 5)),
+            'Warm' => max(1, (int) ($setting->warm_max_followups ?: 4)),
+            default => max(1, (int) ($setting->cold_max_followups ?: 3)),
+        };
+    }
+
+    /**
+     * Update a client's pipeline status on crm.infoleena.com by slug ('lost', 'converted', 'do-not-contact', 'interested').
+     */
+    public function updateClientStatusBySlug(int $crmClientId, string $slug, ?string $timelineNote = null): bool
+    {
+        $masters = $this->getMasters();
+        $matched = collect($masters['statuses'] ?? [])->first(
+            fn ($st) => strtolower((string) ($st['slug'] ?? '')) === strtolower($slug)
+                || strtolower((string) ($st['name'] ?? '')) === strtolower($slug)
+        );
+
+        $fallbackIds = [
+            'new' => 1,
+            'contacted' => 2,
+            'interested' => 3,
+            'follow-up' => 4,
+            'not-interested' => 5,
+            'converted' => 6,
+            'lost' => 7,
+            'do-not-contact' => 8,
+        ];
+
+        $statusId = (int) ($matched['id'] ?? ($fallbackIds[strtolower($slug)] ?? 0));
+        if ($statusId <= 0) {
+            return false;
+        }
+
+        $resp = $this->crmRequest('PUT', "/api/clients/{$crmClientId}", [
+            'status_id' => $statusId,
+        ]);
+
+        if ($timelineNote) {
+            $this->logInteraction($crmClientId, [
+                'channel' => 'call',
+                'direction' => 'outbound',
+                'outcome' => $slug,
+                'response_rating' => $slug === 'converted' ? 9 : 0,
+                'summary' => $timelineNote,
+            ]);
+        }
+
+        $this->flushShortCaches();
+
+        return (bool) ($resp && $resp->successful());
+    }
+
+    /**
      * Fetch a client's live interaction history (calls, WhatsApp, SMS, meetings) from crm.infoleena.com.
      */
     public function getClientCommunications(int $crmClientId): array
@@ -664,35 +737,137 @@ class InfoleenaCrmService
     }
 
     /**
-     * Handle post-call CRM interaction logging, follow-up completion, AND autonomous AI call rescheduling!
+     * Handle post-call CRM interaction logging, follow-up completion, autonomous AI call rescheduling
+     * (busy, unreachable, network issue, not interested), AND 3-to-5 per-segment follow-up cap -> Auto-Churn!
      */
     public function syncCompletedCallAndMaybeReschedule(CallLog $call): ?CallLog
     {
+        if ($call->outcome === 'cancelled') {
+            return null;
+        }
+
         $extracted = is_array($call->extracted_data) ? $call->extracted_data : [];
         $crmClientId = $call->crm_client_id;
+        $normPhone = $this->normalizePhone($call->phone_number);
 
-        if (! $crmClientId && $this->isConfigured()) {
-            $matched = $this->findClientByPhone($call->phone_number);
+        if (! $crmClientId && $this->isConfigured() && strlen($normPhone) === 10) {
+            $matched = $this->findClientByPhone($normPhone);
             if ($matched && ! empty($matched['id'])) {
                 $crmClientId = (int) $matched['id'];
                 $call->update(['crm_client_id' => $crmClientId]);
             }
         }
 
-        // Check if caller asked the AI to reschedule / call back later!
-        $rawReschedule = trim((string) ($extracted['reschedule_at'] ?? $extracted['callback_time'] ?? ''));
-        $wantsCallback = $call->outcome === 'callback_requested' || $rawReschedule !== '';
+        // Explicit Do-Not-Call opt-out: immediately mark DNC in CRM and never reschedule
+        if ($call->outcome === 'do_not_call') {
+            if ($crmClientId && $this->isConfigured()) {
+                if ($call->crm_followup_id) {
+                    $this->completeFollowUp($call->crm_followup_id, [
+                        'log_communication' => false,
+                        'remarks' => 'Caller requested Do Not Contact.',
+                    ]);
+                }
+                $this->updateClientStatusBySlug($crmClientId, 'do-not-contact', '[AI Call] Caller explicitly requested Do Not Contact.');
+                $call->update(['crm_synced' => true]);
+            }
 
-        if ($wantsCallback && $call->answered_at) {
-            $dueAt = $this->parseRescheduleTimeIst($rawReschedule);
-            $reason = trim((string) ($extracted['reschedule_reason'] ?? ''))
-                ?: ($rawReschedule !== '' ? "Caller requested callback ({$rawReschedule})" : 'Caller requested callback');
+            return null;
+        }
+
+        // Determine if this call should be rescheduled:
+        // 1) Busy / Callback Requested
+        // 2) Unreachable / No Answer
+        // 3) Network Issue / Hardware Drop
+        // 4) Not Interested (gentle nurture follow-up up to segment's 3-5 limit)
+        $rawReschedule = trim((string) ($extracted['reschedule_at'] ?? $extracted['callback_time'] ?? ''));
+        $isBusyOrCallback = in_array($call->outcome, ['callback_requested', 'busy'], true) || $rawReschedule !== '';
+        $isUnreachable = $call->status === 'no_answer' || in_array($call->outcome, ['unanswered', 'unreachable'], true);
+        $isNetworkIssue = $call->status === 'failed' || in_array($call->outcome, ['failed', 'network_issue'], true);
+        $isNotInterested = $call->outcome === 'not_interested';
+
+        $needsReschedule = $isBusyOrCallback || $isUnreachable || $isNetworkIssue || $isNotInterested;
+
+        if ($needsReschedule) {
+            // Determine client's conversion segment ('Cold' => 3, 'Warm' => 4, 'Hot' => 5)
+            $remoteClient = ($crmClientId && $this->isConfigured()) ? $this->getClient($crmClientId) : null;
+            $band = (string) ($remoteClient['conversion_band'] ?? 'Cold');
+            $maxAttempts = $this->maxFollowUpsForSegment($band);
+
+            // Count non-converting attempts for this client/phone so far
+            $historyAttempts = CallLog::query()
+                ->where('direction', 'outbound')
+                ->where(function ($q) use ($crmClientId, $normPhone, $call) {
+                    if ($crmClientId) {
+                        $q->where('crm_client_id', $crmClientId);
+                    } elseif ($normPhone !== '') {
+                        $q->where('phone_number', 'like', "%{$normPhone}");
+                    } else {
+                        $q->whereKey($call->id);
+                    }
+                })
+                ->whereIn('status', ['completed', 'no_answer', 'failed'])
+                ->whereNotIn('outcome', ['interested', 'completed', 'cancelled'])
+                ->count();
+
+            $attemptNumber = max((int) $call->followup_attempt + 1, $historyAttempts);
+            if ((int) $call->followup_attempt !== $attemptNumber) {
+                $call->update(['followup_attempt' => $attemptNumber]);
+            }
+
+            // If we hit the segment's 3-5 follow-up cap without conversion -> Mark as Churned ('lost') in CRM!
+            if ($attemptNumber >= $maxAttempts) {
+                $churnSummary = "[Auto-Churned] Reached {$attemptNumber}/{$maxAttempts} follow-up attempts for {$band} segment without conversion (Last outcome: ".($call->outcome ?: $call->status).'). Marked as Churned/Lost.';
+
+                if ($crmClientId && $this->isConfigured()) {
+                    if ($call->crm_followup_id) {
+                        $this->completeFollowUp($call->crm_followup_id, [
+                            'log_communication' => false,
+                            'remarks' => $churnSummary,
+                        ]);
+                    }
+                    $this->updateClientStatusBySlug($crmClientId, 'lost', $churnSummary);
+                }
+
+                $call->update([
+                    'onboarding_state' => 'churned',
+                    'crm_synced' => true,
+                ]);
+
+                return null;
+            }
+
+            // Otherwise compute the optimal rescheduled IST timestamp by reason!
+            $nowIst = now('Asia/Kolkata');
+            if ($isBusyOrCallback) {
+                $dueAt = $this->parseRescheduleTimeIst($rawReschedule);
+                $reasonTag = 'Client Busy / Callback Requested';
+                $rating = 6;
+            } elseif ($isNetworkIssue) {
+                $dueAt = $nowIst->copy()->addMinutes(30);
+                $reasonTag = 'Network / Call Drop Issue (Quick Retry)';
+                $rating = 4;
+            } elseif ($isUnreachable) {
+                $dueAt = $nowIst->hour < 17
+                    ? $nowIst->copy()->addHours(3)
+                    : $nowIst->copy()->addDay()->setTime(11, 0, 0);
+                $reasonTag = 'Client Unreachable / No Answer';
+                $rating = 0;
+            } else {
+                // Not Interested -> soft follow-up after 2 days at 11:30 AM IST
+                $dueAt = $nowIst->copy()->addDays(2)->setTime(11, 30, 0);
+                $reasonTag = 'Not Interested (Nurture Follow-Up)';
+                $rating = 2;
+            }
+
+            $nextAttempt = $attemptNumber + 1;
+            $customReason = trim((string) ($extracted['reschedule_reason'] ?? ''));
+            $purpose = "Attempt #{$nextAttempt}/{$maxAttempts} ({$band}) — ".($customReason !== '' ? $customReason : $reasonTag);
 
             $summaryLines = array_filter([
-                "[AI Call Rescheduled → {$dueAt->timezone('Asia/Kolkata')->format('d M Y, h:i A')} IST]",
-                "Reason: {$reason}",
+                "[AI Auto-Rescheduled (#{$attemptNumber}/{$maxAttempts} {$band}) → {$dueAt->timezone('Asia/Kolkata')->format('d M Y, h:i A')} IST]",
+                "Trigger: {$reasonTag}",
+                $customReason !== '' ? "Detail: {$customReason}" : null,
                 $call->summary ? "Summary: {$call->summary}" : null,
-                $call->language ? "Language: {$call->language}" : null,
             ]);
 
             $newFollowUpId = null;
@@ -709,8 +884,8 @@ class InfoleenaCrmService
                         'channel' => 'call',
                         'direction' => $call->direction === 'inbound' ? 'inbound' : 'outbound',
                         'summary' => implode("\n", $summaryLines),
-                        'outcome' => 'callback_requested',
-                        'response_rating' => 6,
+                        'outcome' => $call->outcome ?: $call->status,
+                        'response_rating' => $rating,
                         'duration_seconds' => (int) $call->duration_seconds,
                     ]);
                 } else {
@@ -718,12 +893,12 @@ class InfoleenaCrmService
                         'channel' => 'call',
                         'direction' => $call->direction === 'inbound' ? 'inbound' : 'outbound',
                         'summary' => implode("\n", $summaryLines),
-                        'outcome' => 'callback_requested',
-                        'response_rating' => 6,
+                        'outcome' => $call->outcome ?: $call->status,
+                        'response_rating' => $rating,
                         'duration_seconds' => (int) $call->duration_seconds,
                         'next_follow_up_at' => $dueAt->timezone('Asia/Kolkata')->toIso8601String(),
                         'follow_up_channel' => 'call',
-                        'follow_up_purpose' => $reason,
+                        'follow_up_purpose' => $purpose,
                     ]);
                     $newFollowUpId = (int) data_get($commRes, 'follow_up.id');
                 }
@@ -731,44 +906,33 @@ class InfoleenaCrmService
                 $call->update(['crm_synced' => true]);
             }
 
-            // Arm the automatic callback at the exact rescheduled IST timestamp!
             return $this->armScheduledCallLog(
                 crmClientId: $crmClientId,
                 crmFollowUpId: $newFollowUpId ?: null,
-                clientName: $call->contact_name ?: 'Client',
-                phone: $this->normalizePhone($call->phone_number) ?: $call->phone_number,
+                clientName: $call->contact_name ?: ($remoteClient['name'] ?? 'Client'),
+                phone: $normPhone ?: $call->phone_number,
                 dueAt: $dueAt,
-                purpose: $reason,
-                remarks: "Previous call #{$call->id} summary: {$call->summary}",
+                purpose: $purpose,
+                remarks: "Previous call #{$call->id} ({$reasonTag}): {$call->summary}",
                 voiceAgentId: $call->voice_agent_id,
                 initiatedBy: $call->initiated_by,
                 language: $call->language,
-                contactId: $call->contact_id
+                contactId: $call->contact_id,
+                followupAttempt: $attemptNumber
             );
         }
 
-        // Standard completed or unanswered call logging back to crm.infoleena.com
+        // Standard positive/completed call logging back to crm.infoleena.com
         if (! $crmClientId || ! $this->isConfigured()) {
             return null;
         }
 
-        if ($call->status === 'no_answer') {
-            $this->logInteraction($crmClientId, [
-                'channel' => 'call',
-                'direction' => 'outbound',
-                'summary' => '[AI 4G Voice Call] Unanswered / busy.',
-                'outcome' => 'no_answer',
-                'response_rating' => 0,
-                'duration_seconds' => 0,
-            ]);
-            $call->update(['crm_synced' => true]);
-
-            return null;
-        }
-
         if ($call->status === 'completed' && $call->answered_at) {
+            $method = $call->preferred_onboarding_method ?: ($extracted['preferred_onboarding_method'] ?? null);
             $summaryLines = array_filter([
                 '[AI 4G Voice Call — '.strtoupper($call->workflow_type ?: 'general').']',
+                $method ? 'Preferred Onboarding Method: '.strtoupper((string) $method) : null,
+                $call->onboarding_state ? 'Onboarding State: '.$call->onboarding_state : null,
                 $call->summary ? 'Summary: '.$call->summary : null,
                 $call->language ? 'Language: '.$call->language : null,
                 ! empty($extracted) ? 'Captured Details: '.json_encode($extracted, JSON_UNESCAPED_UNICODE) : null,
@@ -777,10 +941,8 @@ class InfoleenaCrmService
 
             $rating = match ($call->outcome) {
                 'interested' => 8,
-                'callback_requested' => 6,
-                'completed' => 5,
-                'not_interested' => 2,
-                default => 4,
+                'completed' => 7,
+                default => 5,
             };
 
             if ($call->crm_followup_id) {
@@ -849,7 +1011,8 @@ class InfoleenaCrmService
         ?int $voiceAgentId = null,
         ?int $initiatedBy = null,
         ?string $language = null,
-        ?int $contactId = null
+        ?int $contactId = null,
+        int $followupAttempt = 0
     ): CallLog {
         $agent = $voiceAgentId
             ? VoiceAgent::find($voiceAgentId)
@@ -864,6 +1027,7 @@ class InfoleenaCrmService
             'contact_id' => $contactId,
             'crm_client_id' => $crmClientId,
             'crm_followup_id' => $crmFollowUpId,
+            'followup_attempt' => $followupAttempt,
             'initiated_by' => $initiatedBy,
             'direction' => 'outbound',
             'workflow_type' => $agent?->workflow_type ?? 'onboarding',

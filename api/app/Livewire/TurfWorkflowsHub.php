@@ -181,6 +181,35 @@ class TurfWorkflowsHub extends Component
         session()->flash('hub_msg', $res['message']);
     }
 
+    public function triggerImageRequest(int $callId, TurfPlatformService $turfPlatform): void
+    {
+        $call = CallLog::findOrFail($callId);
+        $ex = is_array($call->extracted_data) ? $call->extracted_data : [];
+        $res = $turfPlatform->sendWhatsAppImageUpdatePrompt(
+            rawPhone: $call->phone_number,
+            ownerName: (string) ($ex['owner_name'] ?? $call->contact_name ?: 'Partner'),
+            turfName: ! empty($ex['turf_name']) ? (string) $ex['turf_name'] : null,
+            crmClientId: $call->crm_client_id,
+            language: (string) $call->language
+        );
+        $call->update(['whatsapp_invite_sent' => true, 'onboarding_state' => $call->onboarding_state ?: 'awaiting_images']);
+        session()->flash('hub_msg', $res['message']);
+    }
+
+    public function triggerListedConfirmation(int $callId, TurfPlatformService $turfPlatform): void
+    {
+        $call = CallLog::findOrFail($callId);
+        $ex = is_array($call->extracted_data) ? $call->extracted_data : [];
+        $turfPlatform->sendTurfListedConfirmation(
+            rawPhone: $call->phone_number,
+            ownerName: (string) ($ex['owner_name'] ?? $call->contact_name ?: 'Partner'),
+            turfName: (string) ($ex['turf_name'] ?? 'Your Turf'),
+            crmClientId: $call->crm_client_id,
+            call: $call
+        );
+        session()->flash('hub_msg', "Sent WhatsApp Turf Listed confirmation to {$call->phone_number} & marked Converted in CRM!");
+    }
+
     public function pushToCrm(int $callId, TurfPlatformService $turfPlatform): void
     {
         $call = CallLog::findOrFail($callId);

@@ -27,6 +27,9 @@ class AiSetting extends Model
         'crm_last_synced_at',
         'crm_auto_dial_followups',
         'crm_followup_cursor_at',
+        'cold_max_followups',
+        'warm_max_followups',
+        'hot_max_followups',
         'turf_webhook_key',
         'google_client_id',
         'google_client_secret',
@@ -65,6 +68,9 @@ class AiSetting extends Model
             'crm_last_synced_at' => 'datetime',
             'crm_auto_dial_followups' => 'boolean',
             'crm_followup_cursor_at' => 'datetime',
+            'cold_max_followups' => 'integer',
+            'warm_max_followups' => 'integer',
+            'hot_max_followups' => 'integer',
         ];
     }
 

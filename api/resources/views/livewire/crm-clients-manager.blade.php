@@ -109,10 +109,29 @@
             <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                 <div>
                     <h2 class="text-lg font-bold text-slate-900 dark:text-white">CRM Follow-Ups & Call Rescheduler</h2>
-                    <p class="text-xs text-slate-500 mt-0.5">Live follow-ups from <strong>crm.infoleena.com</strong> — reschedule in 1 click and the 4G AI Voice Agent will automatically call at the rescheduled time.</p>
+                    <p class="text-xs text-slate-500 mt-0.5">
+                        Auto-reschedules on <strong>Busy / Unreachable / Network Issue / Not Interested</strong> — and marks <strong>Churned (Lost)</strong> after max segment attempts.
+                    </p>
                 </div>
 
                 <div class="flex flex-wrap items-center gap-2">
+                    <form wire:submit="saveSegmentRetryPolicy" class="inline-flex flex-wrap items-center gap-1.5 px-3 py-1.5 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px]">
+                        <span class="font-bold text-slate-600 dark:text-slate-300">Max Retries → Churn:</span>
+                        <label class="inline-flex items-center gap-1">
+                            <span class="text-slate-500">Cold</span>
+                            <input type="number" min="1" max="10" wire:model="cold_max_followups" class="w-11 py-0.5 px-1.5 rounded-lg border-slate-300 dark:border-slate-700 dark:bg-slate-900 text-[11px] font-bold text-center" />
+                        </label>
+                        <label class="inline-flex items-center gap-1">
+                            <span class="text-amber-600 font-semibold">Warm</span>
+                            <input type="number" min="1" max="10" wire:model="warm_max_followups" class="w-11 py-0.5 px-1.5 rounded-lg border-slate-300 dark:border-slate-700 dark:bg-slate-900 text-[11px] font-bold text-center" />
+                        </label>
+                        <label class="inline-flex items-center gap-1">
+                            <span class="text-rose-600 font-semibold">Hot</span>
+                            <input type="number" min="1" max="10" wire:model="hot_max_followups" class="w-11 py-0.5 px-1.5 rounded-lg border-slate-300 dark:border-slate-700 dark:bg-slate-900 text-[11px] font-bold text-center" />
+                        </label>
+                        <button type="submit" class="px-2 py-0.5 rounded-lg bg-indigo-600 text-white font-bold">Save</button>
+                    </form>
+
                     <label for="fu_channel_filter" class="sr-only">Filter follow-up channel</label>
                     <select wire:model.live="followUpChannel" id="fu_channel_filter" name="followUpChannel" class="rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-950 text-xs">
                         <option value="">All Channels (Calls, WA, SMS...)</option>
@@ -715,8 +734,14 @@
                                     <button wire:click="openInteractions({{ $client['id'] }})" type="button" class="px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300 text-xs font-bold hover:bg-indigo-100">
                                         Interactions & Schedule
                                     </button>
-                                    <button wire:click="sendWhatsAppBot({{ $client['id'] }})" type="button" class="px-2.5 py-1.5 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 text-xs font-semibold hover:bg-teal-100">
+                                    <button wire:click="sendWhatsAppBot({{ $client['id'] }})" type="button" class="px-2.5 py-1.5 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 text-xs font-semibold hover:bg-teal-100" title="Send WhatsApp Onboarding Bot">
                                         WA Bot
+                                    </button>
+                                    <button wire:click="sendImageUpdateWhatsApp({{ $client['id'] }})" type="button" class="px-2.5 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 text-xs font-semibold hover:bg-amber-100" title="Send WhatsApp message requesting turf images">
+                                        📸 WA Image
+                                    </button>
+                                    <button wire:click="sendListedConfirmationWhatsApp({{ $client['id'] }})" type="button" class="px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-xs font-semibold hover:bg-emerald-100" title="Send WhatsApp Turf Listed confirmation & mark Converted">
+                                        ✅ Listed
                                     </button>
                                     <button wire:click="edit({{ $client['id'] }})" type="button" class="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium">Edit</button>
                                     <button wire:click="deleteClient({{ $client['id'] }})" wire:confirm="Archive Client '{{ $client['name'] }}' on crm.infoleena.com?" type="button" class="text-xs text-rose-500 hover:underline">Delete</button>

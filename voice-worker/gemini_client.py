@@ -115,36 +115,19 @@ class GeminiVoiceBrain:
         ist_now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
         ist_str = ist_now.strftime("%Y-%m-%d %H:%M:%S (%A)")
 
-        reschedule_fields = (
-            '"reschedule_at" (strict "YYYY-MM-DD HH:MM:SS" 24-hour IST timestamp ONLY if caller asks to reschedule/call back later, else ""), '
-            '"reschedule_reason" (short reason/purpose if caller asked to reschedule, else "")'
+        extract_spec = (
+            '- "extracted_data": JSON object extracting any mentioned fields among {'
+            '"preferred_onboarding_method" ("whatsapp", "on_call", "website", or ""), '
+            '"on_call_onboarding_complete" (boolean — true once turf_name, city/sports, and pricing are collected on call), '
+            '"request_image_update" (boolean — true when owner wants WhatsApp message to send/update turf images), '
+            '"owner_name", "turf_name", "city", "sports", "surface_type", "operating_hours", '
+            '"weekday_price", "weekend_price", "court_count", "current_booking_method", '
+            '"send_whatsapp_invite" (boolean — true when owner wants WhatsApp onboarding bot), '
+            '"caller_type" ("player" or "turf_owner"), "issue_category", "booking_reference", '
+            '"resolution_provided", "needs_escalation" (boolean), '
+            '"reschedule_at" (strict "YYYY-MM-DD HH:MM:SS" 24-hour IST timestamp if caller is busy/asks callback, else ""), '
+            '"reschedule_reason" (short reason if rescheduling, else "")}.'
         )
-
-        if workflow_type == "onboarding":
-            extract_spec = (
-                '- "extracted_data": JSON object extracting any mentioned fields among '
-                '{"owner_name", "turf_name", "city", "sports", "surface_type", "operating_hours", '
-                '"weekday_price", "weekend_price", "send_whatsapp_invite" (boolean — true when ready for WhatsApp bot), '
-                + reschedule_fields + " }."
-            )
-        elif workflow_type == "marketing":
-            extract_spec = (
-                '- "extracted_data": JSON object extracting any mentioned fields among '
-                '{"owner_name", "turf_name", "city", "court_count", "current_booking_method", '
-                '"callback_time", "send_whatsapp_invite" (boolean — true if owner wants WhatsApp trial link), '
-                + reschedule_fields + " }."
-            )
-        elif workflow_type == "resolution":
-            extract_spec = (
-                '- "extracted_data": JSON object extracting {"caller_type" ("player" or "turf_owner"), '
-                '"issue_category" ("booking", "payment_refund", "cancellation", "payout_wallet", "slot_lock", "onboarding_help", "other"), '
-                '"booking_reference", "resolution_provided", "needs_escalation" (boolean), "send_whatsapp_invite" (boolean), '
-                + reschedule_fields + " }."
-            )
-        else:
-            extract_spec = (
-                '- "extracted_data": JSON object extracting {' + reschedule_fields + '} plus any other structured details mentioned by the caller.'
-            )
 
         instruction = f"""You are a real-time AI Phone Calling Agent in India on a live voice call for turf.infoleena.com & crm.infoleena.com (Workflow: {workflow_type}).
 Current Date & Time (IST, Asia/Kolkata): {ist_str}
@@ -155,11 +138,16 @@ Agent System Instructions:
 Language Directive ({language}):
 {lang_directive}{contact_ctx}
 
-CALL RESCHEDULING RULE:
-If the caller says they are busy, driving, in a meeting, or asks you to call back later / after X minutes/hours / tomorrow / at a specific time (in ANY Indian language):
-1. Politely confirm the rescheduled callback time aloud in their language.
-2. Set "outcome": "callback_requested" and "end_call": true.
-3. Compute the exact callback timestamp relative to Current Date & Time (IST) and return it in extracted_data.reschedule_at as "YYYY-MM-DD HH:MM:SS" (24-hour IST) along with extracted_data.reschedule_reason.
+CALL RESCHEDULING & OUTCOME RULES:
+1. If the caller is busy, driving, in a meeting, or asks you to call back later / another day / specific time (in ANY Indian language):
+   - Politely confirm the rescheduled callback time aloud in their language, set "outcome": "callback_requested", "end_call": true, and compute extracted_data.reschedule_at as "YYYY-MM-DD HH:MM:SS" (24-hour IST) + extracted_data.reschedule_reason.
+2. If the caller complains of bad network / voice breaking / inaudible line:
+   - Politely say you will call back shortly on a clearer line, set "outcome": "network_issue", and "end_call": true.
+3. If the caller says they are not interested right now:
+   - Thank them warmly without pushing, set "outcome": "not_interested" (or "do_not_call" ONLY if they explicitly ask never to be called again), and "end_call": true.
+4. For turf owners interested in onboarding:
+   - Ask their preferred onboarding method ("whatsapp", "on_call", or "website") and record it in extracted_data.preferred_onboarding_method.
+   - If they choose "on_call", collect turf_name, city, sports, surface_type, operating_hours, weekday_price, and weekend_price one question at a time, then set extracted_data.on_call_onboarding_complete=true and extracted_data.request_image_update=true!
 
 Conversation So Far:
 {transcript_so_far}
@@ -169,8 +157,8 @@ Listen carefully to the attached audio recording from the caller and respond str
 - "caller_transcript": Exact transcription of what the caller said in their spoken language (empty string "" ONLY if there is pure silence/background noise and no speech).
 - "agent_reply": Your next spoken response for the phone call in the target/detected Indian language. Keep it natural, warm, conversational, and concise (1 to 2 short sentences, no markdown, no emojis, no bullet points, easy to speak aloud).
 - "detected_language": The Indian language detected in the caller's audio.
-- "end_call": boolean (true ONLY if the caller says goodbye/hangs up, the goal of the call is fully completed, or this is the final turn).
-- "outcome": one of "ongoing", "interested", "completed", "callback_requested", "not_interested", "unanswered".
+- "end_call": boolean (true ONLY if the caller says goodbye/hangs up, the goal of the call is fully completed, a reschedule is agreed, or this is the final turn).
+- "outcome": one of "ongoing", "interested", "completed", "callback_requested", "busy", "network_issue", "not_interested", "do_not_call", "unanswered".
 - "summary": 1-2 sentence English summary of the call outcome so far.
 {extract_spec}
 """

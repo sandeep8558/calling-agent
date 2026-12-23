@@ -49,8 +49,9 @@ class BridgeController extends Controller
             'last_heartbeat_at' => now(),
         ]);
 
-        // Automatically promote any due scheduled/rescheduled calls & due CRM call follow-ups
+        // Automatically promote due scheduled calls, due CRM follow-ups, and check awaiting turf image uploads!
         $crm->dispatchDueScheduledCalls();
+        $turfPlatform->pollPendingImageUploadsAndSendListedConfirmation();
 
         $nextCallPayload = null;
         if (! $request->input('active_call_id') && $setting->modem_connected) {
@@ -178,6 +179,9 @@ class BridgeController extends Controller
             if (! empty($merged['owner_name']) && empty($callLog->contact_name)) {
                 $updates['contact_name'] = (string) $merged['owner_name'];
             }
+            if (! empty($merged['preferred_onboarding_method']) && in_array($merged['preferred_onboarding_method'], ['whatsapp', 'on_call', 'website'], true)) {
+                $updates['preferred_onboarding_method'] = (string) $merged['preferred_onboarding_method'];
+            }
         }
 
         if (! empty($updates)) {
@@ -205,26 +209,55 @@ class BridgeController extends Controller
             ]);
         }
 
-        // Live crm.infoleena.com Interaction Logging, Follow-Up Completion & Autonomous AI Call Rescheduling
-        if (in_array($callLog->status, ['completed', 'no_answer'], true)) {
-            app(InfoleenaCrmService::class)->syncCompletedCallAndMaybeReschedule($callLog);
-            $callLog->refresh();
-        }
-
-        // Post-call automatic turf.infoleena.com WhatsApp Bot & crm.infoleena.com Lead Intake (for brand-new numbers)
+        // Post-call Onboarding Method Dispatch (On-Call -> WA Image Request | WhatsApp Bot | Website Link | Image Update)
         if ($callLog->status === 'completed' && $setting->auto_sync_turf_webhooks && $callLog->answered_at) {
             $extracted = is_array($callLog->extracted_data) ? $callLog->extracted_data : [];
             $agent = $callLog->agent;
+            $method = strtolower((string) ($callLog->preferred_onboarding_method ?: ($extracted['preferred_onboarding_method'] ?? '')));
 
-            $wantsInvite = ! empty($extracted['send_whatsapp_invite'])
-                || ($agent?->auto_send_whatsapp_invite && in_array($callLog->outcome, ['interested', 'completed'], true) && $callLog->workflow_type === 'onboarding');
+            $onCallDone = ! empty($extracted['on_call_onboarding_complete'])
+                || ($method === 'on_call' && ! empty($extracted['turf_name']))
+                || ($callLog->workflow_type === 'onboarding' && $method === '' && ! empty($extracted['turf_name']) && ! empty($extracted['weekday_price']));
 
-            if ($wantsInvite && ! $callLog->whatsapp_invite_sent) {
-                $turfPlatform->sendWhatsAppOnboardingInvite($callLog);
+            if ($onCallDone && $callLog->onboarding_state !== 'awaiting_images' && $callLog->onboarding_state !== 'listed_confirmed') {
+                $turfPlatform->completeOnCallOnboardingAndRequestImages($callLog, $callLog->crm_client_id);
+            } elseif (! empty($extracted['request_image_update']) && ! $callLog->whatsapp_invite_sent) {
+                $turfPlatform->sendWhatsAppImageUpdatePrompt(
+                    rawPhone: $callLog->phone_number,
+                    ownerName: (string) ($extracted['owner_name'] ?? $callLog->contact_name ?: 'Partner'),
+                    turfName: ! empty($extracted['turf_name']) ? (string) $extracted['turf_name'] : null,
+                    crmClientId: $callLog->crm_client_id,
+                    language: (string) $callLog->language,
+                    isNewOnCallOnboarding: false
+                );
+                $callLog->update([
+                    'whatsapp_invite_sent' => true,
+                    'onboarding_state' => $callLog->onboarding_state ?: 'image_update_sent',
+                ]);
+            } elseif ($method === 'website' && ! $callLog->whatsapp_invite_sent) {
+                $turfPlatform->sendWebsiteOnboardingWhatsApp($callLog, $callLog->crm_client_id);
+            } else {
+                $wantsInvite = $method === 'whatsapp'
+                    || ! empty($extracted['send_whatsapp_invite'])
+                    || ($agent?->auto_send_whatsapp_invite && in_array($callLog->outcome, ['interested', 'completed'], true) && $callLog->workflow_type === 'onboarding');
+
+                if ($wantsInvite && ! $callLog->whatsapp_invite_sent) {
+                    $turfPlatform->sendWhatsAppOnboardingInvite($callLog);
+                }
             }
+        }
 
-            if (! $callLog->crm_synced && (! empty($extracted) || in_array($callLog->workflow_type, ['onboarding', 'marketing', 'resolution'], true))) {
-                $turfPlatform->syncCallToCrm($callLog);
+        // Live crm.infoleena.com Interaction Logging, Follow-Up Completion, Auto-Rescheduling (Busy/Unreachable/Network/Not Interested), & 3-5 Segment Churn
+        if (in_array($callLog->status, ['completed', 'no_answer', 'failed'], true)) {
+            $callLog->refresh();
+            app(InfoleenaCrmService::class)->syncCompletedCallAndMaybeReschedule($callLog);
+            $callLog->refresh();
+
+            if ($callLog->status === 'completed' && $setting->auto_sync_turf_webhooks && $callLog->answered_at && ! $callLog->crm_synced) {
+                $extracted = is_array($callLog->extracted_data) ? $callLog->extracted_data : [];
+                if (! empty($extracted) || in_array($callLog->workflow_type, ['onboarding', 'marketing', 'resolution'], true)) {
+                    $turfPlatform->syncCallToCrm($callLog);
+                }
             }
         }
 

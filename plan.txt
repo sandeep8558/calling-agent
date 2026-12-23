@@ -1,5 +1,6 @@
-Ask turf owners for Whatsapp onboarding
-Ask Customer for on call onboarding and send whatsapp message for image
+Ask turf owners for preffered onboarding method Whatsapp, oncall or website 
+Send whatsapp message for image update
 Reschedult the call if client is busy / unreachable / network issue / not interested
 Do 3 to 5 followups for each segment if they dont respond and then mark as churned
-on call do onboarding and after successful onboarding send whatsapp message for image and after that send confirmation turf listed
+On call do onboarding and after successful onboarding send whatsapp message for image and after that send confirmation turf listed
+Receive Inbound calls and  answer the call as per turf.infoleena.com

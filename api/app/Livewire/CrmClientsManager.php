@@ -32,6 +32,9 @@ class CrmClientsManager extends Component
     public string $crm_api_login = '';
     public string $crm_api_password = '';
     public bool $crm_auto_dial_followups = true;
+    public int $cold_max_followups = 3;
+    public int $warm_max_followups = 4;
+    public int $hot_max_followups = 5;
 
     // Direct CRM Client Create/Update fields (stored ONLY on crm.infoleena.com)
     public string $name = '';
@@ -72,6 +75,9 @@ class CrmClientsManager extends Component
         $this->crm_base_url = (string) ($setting->crm_base_url ?: config('services.crm.base_url') ?: 'https://crm.infoleena.com');
         $this->crm_api_login = (string) ($setting->crm_api_login ?: config('services.crm.login') ?: 'sandeep198558@gmail.com');
         $this->crm_auto_dial_followups = (bool) $setting->crm_auto_dial_followups;
+        $this->cold_max_followups = (int) ($setting->cold_max_followups ?: 3);
+        $this->warm_max_followups = (int) ($setting->warm_max_followups ?: 4);
+        $this->hot_max_followups = (int) ($setting->hot_max_followups ?: 5);
         $this->showCrmConnect = ! $crm->isConfigured();
 
         $defaultAgentId = VoiceAgent::query()->where('workflow_type', 'onboarding')->where('is_active', true)->value('id')
@@ -505,6 +511,57 @@ class CrmClientsManager extends Component
             'ended_at' => now(),
         ]);
         session()->flash('msg', 'Cancelled scheduled auto-call.');
+    }
+
+    public function saveSegmentRetryPolicy(): void
+    {
+        $this->validate([
+            'cold_max_followups' => ['required', 'integer', 'min:1', 'max:10'],
+            'warm_max_followups' => ['required', 'integer', 'min:1', 'max:10'],
+            'hot_max_followups' => ['required', 'integer', 'min:1', 'max:10'],
+        ]);
+
+        AiSetting::current()->update([
+            'cold_max_followups' => $this->cold_max_followups,
+            'warm_max_followups' => $this->warm_max_followups,
+            'hot_max_followups' => $this->hot_max_followups,
+        ]);
+
+        session()->flash('msg', "Saved segment follow-up limits (Cold: {$this->cold_max_followups}, Warm: {$this->warm_max_followups}, Hot: {$this->hot_max_followups} attempts → Auto-Churned).");
+    }
+
+    public function sendImageUpdateWhatsApp(int $crmClientId, InfoleenaCrmService $crm, TurfPlatformService $turfPlatform): void
+    {
+        $client = $crm->getClient($crmClientId);
+        if (! $client) {
+            return;
+        }
+
+        $res = $turfPlatform->sendWhatsAppImageUpdatePrompt(
+            rawPhone: (string) ($client['whatsapp_number'] ?: $client['phone']),
+            ownerName: (string) $client['name'],
+            turfName: (string) ($client['company'] ?: $client['name']),
+            crmClientId: $crmClientId
+        );
+
+        session()->flash(! empty($res['ok']) ? 'msg' : 'err', $res['message']);
+    }
+
+    public function sendListedConfirmationWhatsApp(int $crmClientId, InfoleenaCrmService $crm, TurfPlatformService $turfPlatform): void
+    {
+        $client = $crm->getClient($crmClientId);
+        if (! $client) {
+            return;
+        }
+
+        $turfPlatform->sendTurfListedConfirmation(
+            rawPhone: (string) ($client['whatsapp_number'] ?: $client['phone']),
+            ownerName: (string) $client['name'],
+            turfName: (string) ($client['company'] ?: $client['name']),
+            crmClientId: $crmClientId
+        );
+
+        session()->flash('msg', "Sent Turf Listed WhatsApp confirmation to {$client['name']} & marked Converted in crm.infoleena.com!");
     }
 
     public function sendWhatsAppBot(int $crmClientId, InfoleenaCrmService $crm, TurfPlatformService $turfPlatform): void

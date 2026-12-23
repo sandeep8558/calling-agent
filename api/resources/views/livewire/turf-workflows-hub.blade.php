@@ -117,8 +117,20 @@
                                             <div class="text-xs font-mono font-normal text-slate-500">{{ $call->phone_number }} • {{ str_replace('_', ' ', $call->status) }}</div>
                                         </th>
                                         <td class="py-3.5 px-3 text-xs">
-                                            <div class="font-bold text-slate-800 dark:text-slate-100">{{ $ex['turf_name'] ?? 'Pending capture' }}</div>
-                                            <div class="text-slate-500">
+                                            <div class="flex flex-wrap items-center gap-1.5">
+                                                <span class="font-bold text-slate-800 dark:text-slate-100">{{ $ex['turf_name'] ?? 'Pending capture' }}</span>
+                                                @if ($call->preferred_onboarding_method)
+                                                    <span class="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 font-bold uppercase text-[10px]">
+                                                        {{ str_replace('_', '-', $call->preferred_onboarding_method) }}
+                                                    </span>
+                                                @endif
+                                                @if ($call->onboarding_state)
+                                                    <span class="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950 text-amber-800 dark:text-amber-300 font-bold text-[10px]">
+                                                        {{ str_replace('_', ' ', $call->onboarding_state) }}
+                                                    </span>
+                                                @endif
+                                            </div>
+                                            <div class="text-slate-500 mt-0.5">
                                                 {{ implode(' • ', array_filter([$ex['city'] ?? null, $ex['sports'] ?? null, $ex['surface_type'] ?? null])) ?: ($call->summary ?: 'In progress...') }}
                                             </div>
                                         </td>
@@ -128,10 +140,13 @@
                                         </td>
                                         <td class="py-3.5 pl-3 text-right whitespace-nowrap space-x-1.5">
                                             <button wire:click="triggerWhatsAppInvite({{ $call->id }})" type="button" class="px-2.5 py-1.5 rounded-xl text-xs font-semibold {{ $call->whatsapp_invite_sent ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-indigo-600 text-white' }}">
-                                                {{ $call->whatsapp_invite_sent ? '✓ WA Bot Sent' : 'Send WA Bot' }}
+                                                {{ $call->whatsapp_invite_sent ? '✓ WA Sent' : 'WA Bot' }}
                                             </button>
-                                            <button wire:click="pushToCrm({{ $call->id }})" type="button" class="px-2.5 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold">
-                                                {{ $call->crm_synced ? '✓ CRM' : 'Sync CRM' }}
+                                            <button wire:click="triggerImageRequest({{ $call->id }})" type="button" class="px-2.5 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 text-xs font-semibold">
+                                                📸 WA Image
+                                            </button>
+                                            <button wire:click="triggerListedConfirmation({{ $call->id }})" type="button" class="px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-xs font-semibold">
+                                                {{ $call->onboarding_state === 'listed_confirmed' ? '✓ Listed' : '✅ Confirm Listed' }}
                                             </button>
                                         </td>
                                     </tr>

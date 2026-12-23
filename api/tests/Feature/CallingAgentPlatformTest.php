@@ -632,4 +632,179 @@ class CallingAgentPlatformTest extends TestCase
             'status' => 'completed',
         ]);
     }
+
+    public function test_on_call_onboarding_requests_whatsapp_images_then_confirms_turf_listed_and_segment_retries_churn_client(): void
+    {
+        $turfStatusCallCount = 0;
+        $crmUpdatedPayloads = [];
+        $sentWaMessages = [];
+
+        Http::fake([
+            'https://turf.infoleena.com/api/webhooks/whatsapp-onboarding/status/*' => function () use (&$turfStatusCallCount) {
+                $turfStatusCallCount++;
+
+                // First check: session active awaiting photos; Second check (during heartbeat poll): photos uploaded & Turf #42 created!
+                return $turfStatusCallCount >= 2
+                    ? Http::response(['has_session' => true, 'status' => 'completed', 'step' => 'completed', 'turf_id' => 42], 200)
+                    : Http::response(['has_session' => true, 'status' => 'active', 'step' => 'photos', 'turf_id' => null], 200);
+            },
+            'https://turf.infoleena.com/api/webhooks/whatsapp-onboarding/invite' => Http::response([
+                'ok' => true,
+                'session_id' => 88,
+            ], 200),
+            'https://turf.infoleena.com/api/webhooks/whatsapp-onboarding' => Http::response([
+                'status' => 'PROCESSED',
+                'processed' => 1,
+            ], 200),
+            'https://turf.infoleena.com/*' => Http::response(['ok' => true], 200),
+            'https://crm.infoleena.com/api/statuses' => Http::response([
+                'status' => true,
+                'statuses' => [
+                    ['id' => 6, 'name' => 'Converted', 'slug' => 'converted'],
+                    ['id' => 7, 'name' => 'Lost', 'slug' => 'lost'],
+                ],
+            ], 200),
+            'https://crm.infoleena.com/api/clients/*/send-message' => function (\Illuminate\Http\Client\Request $req) use (&$sentWaMessages) {
+                $sentWaMessages[] = $req->data();
+
+                return Http::response(['status' => true, 'message' => 'Message sent'], 200);
+            },
+            'https://crm.infoleena.com/api/clients/*/communications' => Http::response([
+                'status' => true,
+                'follow_up' => ['id' => 77],
+            ], 201),
+            'https://crm.infoleena.com/api/clients/*' => function (\Illuminate\Http\Client\Request $req) use (&$crmUpdatedPayloads) {
+                if ($req->method() === 'PUT') {
+                    $crmUpdatedPayloads[] = $req->data();
+
+                    return Http::response(['status' => true], 200);
+                }
+
+                return Http::response([
+                    'status' => true,
+                    'client' => [
+                        'id' => 15,
+                        'name' => 'JSP Turf',
+                        'company' => 'JSP Turf, Cricket Academy',
+                        'mobile' => '9922454167',
+                        'conversion_band' => 'Cold',
+                        'interest_rating' => 2,
+                        'conversion_score' => 2,
+                        'status' => ['id' => 1, 'name' => 'New'],
+                        'source' => ['id' => 10, 'name' => 'Google Maps'],
+                    ],
+                ], 200);
+            },
+            'https://crm.infoleena.com/*' => Http::response(['status' => true, 'today' => [], 'overdue' => []], 200),
+        ]);
+
+        $this->seed();
+        $setting = AiSetting::current();
+        $setting->update([
+            'crm_base_url' => 'https://crm.infoleena.com',
+            'crm_api_token' => 'crm_tok_e2e',
+            'cold_max_followups' => 3,
+            'warm_max_followups' => 4,
+            'hot_max_followups' => 5,
+        ]);
+
+        $agent = VoiceAgent::where('workflow_type', 'onboarding')->firstOrFail();
+
+        // PART A: Owner chooses "on_call" onboarding -> sends WA Image Upload prompt -> once photos arrive, sends Turf Listed Confirmation!
+        $onCall = CallLog::create([
+            'voice_agent_id' => $agent->id,
+            'crm_client_id' => 15,
+            'direction' => 'outbound',
+            'workflow_type' => 'onboarding',
+            'phone_number' => '9922454167',
+            'contact_name' => 'JSP Turf',
+            'status' => 'in_progress',
+        ]);
+
+        $this->withHeaders(['X-Bridge-Token' => $setting->bridge_token])
+            ->postJson("/api/bridge/calls/{$onCall->id}/event", [
+                'status' => 'completed',
+                'answered' => true,
+                'duration_seconds' => 84,
+                'outcome' => 'completed',
+                'summary' => 'Completed on-call onboarding for JSP Turf.',
+                'extracted_data' => [
+                    'preferred_onboarding_method' => 'on_call',
+                    'on_call_onboarding_complete' => true,
+                    'request_image_update' => true,
+                    'owner_name' => 'Jatin Patil',
+                    'turf_name' => 'JSP Turf Arena',
+                    'city' => 'Pune',
+                    'sports' => 'Box Cricket, Football',
+                    'surface_type' => 'Artificial Grass',
+                    'operating_hours' => '6 AM to 12 Midnight',
+                    'weekday_price' => '₹900',
+                    'weekend_price' => '₹1200',
+                ],
+            ])->assertOk();
+
+        $onCall->refresh();
+        $this->assertSame('on_call', $onCall->preferred_onboarding_method);
+        $this->assertSame('awaiting_images', $onCall->onboarding_state);
+        $this->assertNotEmpty($sentWaMessages);
+        $this->assertStringContainsString('photos', $sentWaMessages[0]['body']);
+
+        // Next heartbeat polls turf.infoleena.com -> detects Turf #42 photos completed -> dispatches Turf Listed Confirmation & marks Converted (status_id=6)!
+        \Illuminate\Support\Facades\Cache::forget('turf_awaiting_images_poll_lock');
+        $turfStatusCallCount = 2;
+
+        $this->withHeaders(['X-Bridge-Token' => $setting->bridge_token])
+            ->postJson('/api/bridge/heartbeat', ['modem_connected' => true])
+            ->assertOk();
+
+        $this->assertSame('listed_confirmed', $onCall->fresh()->onboarding_state);
+        $this->assertStringContainsString('LISTED', collect($sentWaMessages)->last()['body']);
+        $this->assertContains(['status_id' => 6], $crmUpdatedPayloads);
+
+        // PART B: Cold segment client (max 3 follow-ups):
+        // Attempt 1 (unreachable/no_answer) -> reschedules
+        // Attempt 2 (network_issue/failed) -> reschedules
+        // Attempt 3 (not_interested) -> hits Cold limit (3/3) -> marks Churned (Lost, status_id=7) & stops rescheduling!
+        $c1 = CallLog::create([
+            'voice_agent_id' => $agent->id,
+            'crm_client_id' => 15,
+            'direction' => 'outbound',
+            'phone_number' => '9922454167',
+            'status' => 'dialing',
+        ]);
+        $this->withHeaders(['X-Bridge-Token' => $setting->bridge_token])
+            ->postJson("/api/bridge/calls/{$c1->id}/event", [
+                'status' => 'no_answer',
+                'outcome' => 'unanswered',
+            ])->assertOk();
+
+        $scheduledAfter1 = CallLog::where('crm_client_id', 15)->where('status', 'scheduled')->latest('id')->first();
+        $this->assertNotNull($scheduledAfter1);
+        $this->assertSame(1, $scheduledAfter1->followup_attempt);
+
+        // Attempt 2: network issue
+        $scheduledAfter1->update(['status' => 'in_progress']);
+        $this->withHeaders(['X-Bridge-Token' => $setting->bridge_token])
+            ->postJson("/api/bridge/calls/{$scheduledAfter1->id}/event", [
+                'status' => 'failed',
+                'outcome' => 'network_issue',
+            ])->assertOk();
+
+        $scheduledAfter2 = CallLog::where('crm_client_id', 15)->where('status', 'scheduled')->latest('id')->first();
+        $this->assertNotNull($scheduledAfter2);
+        $this->assertSame(2, $scheduledAfter2->followup_attempt);
+
+        // Attempt 3: reaches Cold segment max (3/3) -> marks Churned (status_id = 7) and schedules NO 4th call!
+        $scheduledAfter2->update(['status' => 'in_progress']);
+        $this->withHeaders(['X-Bridge-Token' => $setting->bridge_token])
+            ->postJson("/api/bridge/calls/{$scheduledAfter2->id}/event", [
+                'status' => 'completed',
+                'answered' => true,
+                'outcome' => 'not_interested',
+            ])->assertOk();
+
+        $this->assertSame('churned', $scheduledAfter2->fresh()->onboarding_state);
+        $this->assertSame(0, CallLog::where('crm_client_id', 15)->where('status', 'scheduled')->count());
+        $this->assertContains(['status_id' => 7], $crmUpdatedPayloads);
+    }
 }
