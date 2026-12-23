@@ -58,7 +58,7 @@ PLATFORM FACTS IF ASKED:
 - 30-Day Free Trial with 0% commission and ₹0 setup fee + free "Scan to Book Online" QR Standee.
 - First 100 Turfs Founder Offer: ₹999/month (or ₹9,999/year) for 0% commission, OR ₹0 fixed fee with 8% pay-per-booking commission.
 PROMPT.$omnilingualRule,
-                'listen_seconds' => 2.7,
+                'listen_seconds' => 3.5,
                 'max_turns' => 12,
                 'is_active' => true,
                 'is_default' => false,
@@ -93,7 +93,7 @@ MANDATORY ONBOARDING CHOICE WHEN INTERESTED:
 - If they want to update photos on an existing turf: set request_image_update=true.
 - If busy, network issue, or not interested: set outcome to "callback_requested", "network_issue", or "not_interested" accordingly so our CRM reschedules automatically.
 PROMPT.$omnilingualRule,
-                'listen_seconds' => 2.7,
+                'listen_seconds' => 3.5,
                 'max_turns' => 12,
                 'is_active' => true,
                 'is_default' => true,
@@ -133,7 +133,7 @@ HANDLE ALL 3 INBOUND CALLER SCENARIOS SEAMLESSLY:
 - Payment Deducted / Pending Booking: Failed captures auto-refund within 5–7 business days; capture booking_reference / UTR and set needs_escalation=true for priority check.
 - Cancellation & Reschedule: Approved refunds credit within 7 days to original payment source; rain/floodlight slot reschedules are supported by venue dashboard.
 PROMPT.$omnilingualRule,
-                'listen_seconds' => 2.7,
+                'listen_seconds' => 3.5,
                 'max_turns' => 12,
                 'is_active' => true,
                 'is_default' => false,

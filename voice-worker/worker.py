@@ -28,6 +28,26 @@ load_dotenv()
 _BG_EXECUTOR = ThreadPoolExecutor(max_workers=4)
 
 
+_SILENCE_NUDGES = {
+    "marathi": ("हॅलो, आपण लाईनवर आहात का?", "आवाज येत नसल्यामुळे मी आता कॉल ठेवते. धन्यवाद!"),
+    "hindi": ("हेलो, क्या आप मुझे सुन पा रहे हैं?", "आवाज़ न आने के कारण मैं अभी कॉल रखती हूँ। धन्यवाद!"),
+    "tamil": ("ஹலோ, நீங்கள் இணைப்பில் இருக்கிறீர்களா?", "உங்கள் குரல் கேட்காததால் அழைப்பை முடிக்கிறேன். நன்றி!"),
+    "gujarati": ("હેલો, શું તમે લાઇન પર છો?", "અવાજ ન આવવાને કારણે હું કૉલ મૂકું છું. આભાર!"),
+    "telugu": ("హలో, మీరు లైన్‌లో ఉన్నారా?", "మీ మాట వినిపించకపోవడంతో కాల్ ముగిస్తున్నాను. ధన్యवादాలు!"),
+    "kannada": ("ಹಲೋ, ನೀವು ಲೈನ್‌ನಲ್ಲಿ ಇದ್ದೀರಾ?", "ಧ್ವನಿ ಕೇಳಿಸದ ಕಾರಣ ಕರೆಯನ್ನು ಮುಗಿಸುತ್ತಿದ್ದೇನೆ. ಧನ್ಯವಾದಗಳು!"),
+    "malayalam": ("ഹലോ, നിങ്ങൾ ലൈനിൽ ഉണ്ടോ?", "ശബ്ദം കേൾക്കാത്തതിനാൽ കോൾ അവസാനിപ്പിക്കുന്നു. നന്ദി!"),
+    "bengali": ("হ্যালো, আপনি কি লাইনে আছেন?", "কোনো সাড়া না পাওয়ায় আমি কলটি রাখছি। ধন্যবাদ!"),
+}
+
+
+def _localized_silence_prompts(lang_hint: str) -> Tuple[str, str]:
+    low = (lang_hint or "").lower()
+    for key, pair in _SILENCE_NUDGES.items():
+        if key in low:
+            return pair
+    return ("Hello, can you hear me?", "I could not hear a response, so I will disconnect now. Thank you!")
+
+
 def split_for_pipelined_tts(text: str) -> List[str]:
     """Splits a 2-sentence reply into [short_opener, remainder] so audio starts playing ~2x faster."""
     clean = " ".join(text.strip().split())
@@ -115,9 +135,9 @@ def run_voice_conversation(
         locked_language = language
 
     base_language = agent.get("base_language") or agent.get("language") or ""
-    raw_listen = float(agent.get("listen_seconds") or settings.get("listen_seconds") or 2.7)
-    # Crisp conversational listen window (2.3s - 3.0s) so turns never suffer long dead-air pauses
-    listen_seconds = min(max(raw_listen, 2.3), 3.0)
+    raw_listen = float(agent.get("listen_seconds") or settings.get("listen_seconds") or 3.5)
+    # Natural 3.2s - 3.8s speaking window so caller sentences are never cut off mid-word
+    listen_seconds = min(max(raw_listen, 3.0), 3.8)
     max_turns = int(agent.get("max_turns") or settings.get("max_turns") or 10)
 
     gemini_key = (settings.get("gemini_api_key") or os.getenv("GEMINI_API_KEY") or "").strip()
@@ -259,9 +279,9 @@ def run_voice_conversation(
 
             if not has_speech:
                 silence_count += 1
+                nudge_msg, bye_msg = _localized_silence_prompts(locked_language or language)
                 if silence_count >= 2:
-                    bye_msg = "I could not hear a response, so I will disconnect now. Thank you!"
-                    bye_wav, bye_dur = tts.synthesize_8k_wav(bye_msg, language_hint=locked_language)
+                    bye_wav, bye_dur = tts.synthesize_8k_wav(bye_msg, language_hint=locked_language or language)
                     modem.upload_wav("turn.wav", bye_wav)
                     modem.play_wav_in_call("turn.wav", bye_dur)
                     audio_segments.append(bye_wav)
@@ -269,8 +289,7 @@ def run_voice_conversation(
                     final_summary = "Caller connected but remained silent."
                     break
                 else:
-                    nudge_msg = "Hello, are you there?"
-                    nudge_wav, nudge_dur = tts.synthesize_8k_wav(nudge_msg, language_hint=locked_language)
+                    nudge_wav, nudge_dur = tts.synthesize_8k_wav(nudge_msg, language_hint=locked_language or language)
                     modem.upload_wav("turn.wav", nudge_wav)
                     modem.play_wav_in_call("turn.wav", nudge_dur)
                     audio_segments.append(nudge_wav)

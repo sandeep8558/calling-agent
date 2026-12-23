@@ -14,12 +14,15 @@ FALLBACK_MODELS = [
     "gemini-3.5-flash-lite",
 ]
 
-# Persistent thread-safe keep-alive pool to Google Generative Language API (0ms TLS handshake on turns!)
+# Persistent IPv4 thread-safe keep-alive pool to Google Generative Language API (eliminates IPv6 Happy Eyeballs spikes!)
 _GEMINI_HTTP = httpx.Client(
     http2=False,
     timeout=httpx.Timeout(12.0, connect=3.5),
     headers={"Content-Type": "application/json"},
-    limits=httpx.Limits(max_connections=12, max_keepalive_connections=12),
+    transport=httpx.HTTPTransport(
+        local_address="0.0.0.0",
+        limits=httpx.Limits(max_connections=12, max_keepalive_connections=12),
+    ),
 )
 _GREETING_TRANSLATION_CACHE: Dict[Tuple[str, str], str] = {}
 
@@ -176,10 +179,13 @@ Language Rule:
 Transcript:
 {transcript_so_far}{closing_hint}
 
-SPEED, NATIVE SCRIPT & CONCISENESS RULE:
+SPEED, NATIVE SCRIPT & CONVERSATION INTELLIGENCE RULES:
 - Output keys IN THIS EXACT ORDER: "selected_language" FIRST, "agent_reply" SECOND, then the remaining keys!
 - STRICT SCRIPT RULE: Write "agent_reply" in the NATIVE Unicode script of the spoken language (e.g. देवनागरी for Marathi/Hindi, தமிழ் for Tamil, ગુજરાતી for Gujarati, తెలుగు for Telugu, ಕನ್ನಡ for Kannada, മലയാളം for Malayalam, বাংলা for Bengali, ਪੰਜਾਬੀ for Punjabi) — NEVER Roman transliteration unless Hinglish or English!
-- Keep "agent_reply" to ONE crisp, natural spoken sentence (10 to 16 words max, ask only 1 question, no markdown/emojis).
+- Keep "agent_reply" to ONE natural, warm spoken sentence (10 to 16 words max, no markdown/emojis).
+- NEVER REPEAT THE SAME QUESTION TWICE IN A ROW! Listen carefully to what the caller actually just said:
+  * If they say "कॉल कट करा" / "नको" / "disconnect" / "not interested", warmly say goodbye as a statement (NO question!) and set end_call=true, outcome="not_interested".
+  * If they say "नंतर बोलू" / "१५ मिनिटांनी कॉल करा" / "call me later in X minutes", confirm the callback warmly as a STATEMENT (NEVER ask a question when setting end_call=true!), set end_call=true, outcome="callback_requested", and compute extracted_data.reschedule_at ("YYYY-MM-DD HH:MM:SS" IST). If they asked to talk later WITHOUT specifying when, ask their preferred time and keep end_call=false so they can answer!
 - Keep "extracted_data" SPARSE: ONLY include keys newly mentioned in THIS turn (omit all empty/false keys! Allowed when mentioned: preferred_onboarding_method ["whatsapp"|"on_call"|"website"], on_call_onboarding_complete [true], request_image_update [true], owner_name, turf_name, city, sports, surface_type, operating_hours, weekday_price, weekend_price, send_whatsapp_invite [true], caller_type ["player"|"turf_owner"], issue_category, booking_reference, needs_escalation [true], reschedule_at ["YYYY-MM-DD HH:MM:SS" 24h IST], reschedule_reason).
 
 Return STRICT JSON with keys in this exact order:
