@@ -1,0 +1,14 @@
+.DS_Store
+gemini.txt
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+voice-worker/.env
+voice-worker/*.wav
+api/.env
+api/node_modules/
+api/vendor/
+api/storage/*.key
+api/public/hot
+api/public/storage

@@ -1,0 +1,110 @@
+<?php
+
+namespace App\Livewire;
+
+use App\Models\AiSetting;
+use App\Models\CallLog;
+use App\Models\Contact;
+use App\Models\VoiceAgent;
+use Illuminate\Support\Facades\Auth;
+use Livewire\Attributes\Layout;
+use Livewire\Component;
+
+#[Layout('layouts.app')]
+class CommandCenter extends Component
+{
+    public string $phone_number = '9664588677';
+    public string $contact_name = 'Sandeep Rathod';
+    public string $context_notes = 'Evening 7 PM turf slot booking confirmation.';
+    public ?int $voice_agent_id = null;
+    public ?int $selected_contact_id = null;
+
+    public function mount(): void
+    {
+        $defaultAgent = VoiceAgent::query()->where('is_default', true)->first()
+            ?? VoiceAgent::query()->where('is_active', true)->first();
+        $this->voice_agent_id = $defaultAgent?->id;
+    }
+
+    public function updatedSelectedContactId($value): void
+    {
+        if (! $value) {
+            return;
+        }
+        $contact = Contact::find($value);
+        if ($contact) {
+            $this->phone_number = $contact->phone;
+            $this->contact_name = $contact->name;
+            $this->context_notes = (string) ($contact->context_notes ?? '');
+        }
+    }
+
+    public function placeOutboundCall(): void
+    {
+        $this->validate([
+            'phone_number' => ['required', 'string', 'min:10', 'max:20'],
+            'contact_name' => ['nullable', 'string', 'max:255'],
+            'context_notes' => ['nullable', 'string', 'max:2000'],
+            'voice_agent_id' => ['required', 'exists:voice_agents,id'],
+        ]);
+
+        $digits = preg_replace('/\D+/', '', $this->phone_number);
+        $short = strlen($digits) > 10 ? substr($digits, -10) : $digits;
+        $contact = $short !== '' ? Contact::query()->where('phone', 'like', "%{$short}")->first() : null;
+
+        CallLog::query()->create([
+            'voice_agent_id' => $this->voice_agent_id,
+            'contact_id' => $contact?->id,
+            'initiated_by' => Auth::id(),
+            'direction' => 'outbound',
+            'phone_number' => trim($this->phone_number),
+            'contact_name' => trim($this->contact_name) ?: $contact?->name,
+            'context_notes' => trim($this->context_notes) ?: $contact?->context_notes,
+            'status' => 'queued',
+            'outcome' => 'ongoing',
+        ]);
+
+        session()->flash('call_queued', 'Outbound AI call queued! The USB Voice Worker will dial within 2 seconds.');
+    }
+
+    public function hangupCall(int $callId): void
+    {
+        $call = CallLog::find($callId);
+        if (! $call) {
+            return;
+        }
+
+        $updates = ['should_hangup' => true];
+        if ($call->status === 'queued') {
+            $updates['status'] = 'completed';
+            $updates['outcome'] = 'cancelled';
+            $updates['summary'] = 'Cancelled from Command Center before dialing.';
+            $updates['ended_at'] = now();
+        }
+        $call->update($updates);
+    }
+
+    public function render()
+    {
+        $setting = AiSetting::current();
+        $liveCall = CallLog::with(['agent', 'messages'])
+            ->whereIn('status', ['queued', 'dialing', 'ringing', 'in_progress'])
+            ->latest()
+            ->first();
+
+        return view('livewire.command-center', [
+            'setting' => $setting,
+            'workerOnline' => $setting->isWorkerOnline(),
+            'agents' => VoiceAgent::query()->where('is_active', true)->orderByDesc('is_default')->get(),
+            'contacts' => Contact::query()->orderBy('name')->limit(50)->get(),
+            'liveCall' => $liveCall,
+            'recentCalls' => CallLog::with('agent')->latest()->limit(8)->get(),
+            'stats' => [
+                'total_calls' => CallLog::count(),
+                'completed_calls' => CallLog::where('status', 'completed')->count(),
+                'active_agents' => VoiceAgent::where('is_active', true)->count(),
+                'total_contacts' => Contact::count(),
+            ],
+        ]);
+    }
+}

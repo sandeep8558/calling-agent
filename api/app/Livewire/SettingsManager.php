@@ -1,0 +1,72 @@
+<?php
+
+namespace App\Livewire;
+
+use App\Models\AiSetting;
+use App\Models\VoiceAgent;
+use Illuminate\Support\Str;
+use Livewire\Attributes\Layout;
+use Livewire\Component;
+
+#[Layout('layouts.app')]
+class SettingsManager extends Component
+{
+    public string $gemini_api_key = '';
+    public string $gemini_model = 'gemini-3.1-flash-lite';
+    public string $tts_engine = 'gemini_tts';
+    public string $tts_voice = 'Aoede';
+    public string $bridge_token = '';
+    public bool $auto_answer_inbound = true;
+    public ?int $default_agent_id = null;
+    public float $listen_seconds = 4.8;
+    public int $max_turns = 8;
+
+    public function mount(): void
+    {
+        $s = AiSetting::current();
+        $this->gemini_api_key = (string) ($s->gemini_api_key ?: '');
+        $this->gemini_model = $s->gemini_model;
+        $this->tts_engine = $s->tts_engine;
+        $this->tts_voice = $s->tts_voice;
+        $this->bridge_token = $s->bridge_token;
+        $this->auto_answer_inbound = (bool) $s->auto_answer_inbound;
+        $this->default_agent_id = $s->default_agent_id;
+        $this->listen_seconds = (float) $s->listen_seconds;
+        $this->max_turns = (int) $s->max_turns;
+    }
+
+    public function save(): void
+    {
+        $validated = $this->validate([
+            'gemini_api_key' => ['nullable', 'string', 'max:500'],
+            'gemini_model' => ['required', 'string', 'max:80'],
+            'tts_engine' => ['required', 'in:gemini_tts,macos_say'],
+            'tts_voice' => ['required', 'string', 'max:50'],
+            'auto_answer_inbound' => ['boolean'],
+            'default_agent_id' => ['nullable', 'exists:voice_agents,id'],
+            'listen_seconds' => ['required', 'numeric', 'min:2.5', 'max:12'],
+            'max_turns' => ['required', 'integer', 'min:1', 'max:25'],
+        ]);
+
+        AiSetting::current()->update($validated);
+        session()->flash('saved', 'AI & Hardware Bridge settings updated.');
+    }
+
+    public function regenerateToken(): void
+    {
+        $this->bridge_token = 'ca_bridge_'.Str::random(36);
+        AiSetting::current()->update(['bridge_token' => $this->bridge_token]);
+        session()->flash('saved', 'Bridge token regenerated. Update BRIDGE_TOKEN in voice-worker/.env.');
+    }
+
+    public function render()
+    {
+        $setting = AiSetting::current();
+
+        return view('livewire.settings-manager', [
+            'setting' => $setting,
+            'workerOnline' => $setting->isWorkerOnline(),
+            'agents' => VoiceAgent::query()->where('is_active', true)->get(),
+        ]);
+    }
+}

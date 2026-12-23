@@ -1,0 +1,132 @@
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Http\Controllers\Controller;
+use App\Models\AiSetting;
+use App\Models\CallLog;
+use App\Models\VoiceAgent;
+use App\Services\VoiceAiService;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+
+class BrowserVoiceController extends Controller
+{
+    public function start(Request $request, VoiceAiService $ai): JsonResponse
+    {
+        $request->validate([
+            'voice_agent_id' => ['required', 'exists:voice_agents,id'],
+            'contact_name' => ['nullable', 'string', 'max:120'],
+        ]);
+
+        $agent = VoiceAgent::findOrFail($request->integer('voice_agent_id'));
+        $settings = AiSetting::current();
+        $contactName = trim((string) ($request->input('contact_name') ?: $request->user()?->name ?: 'Friend'));
+        $greeting = trim(str_replace('{name}', $contactName, $agent->greeting_message));
+
+        $callLog = CallLog::query()->create([
+            'voice_agent_id' => $agent->id,
+            'initiated_by' => $request->user()?->id,
+            'direction' => 'web_test',
+            'phone_number' => 'Browser Mic',
+            'contact_name' => $contactName,
+            'status' => 'in_progress',
+            'outcome' => 'ongoing',
+            'started_at' => now(),
+            'answered_at' => now(),
+        ]);
+
+        $callLog->messages()->create([
+            'role' => 'agent',
+            'content' => $greeting,
+            'latency_ms' => 0,
+        ]);
+
+        $audioUri = null;
+        try {
+            $apiKey = $settings->resolvedGeminiKey();
+            if ($apiKey !== '') {
+                $audioUri = $ai->synthesizeSpeechDataUri($greeting, $agent->voice_name ?: $settings->tts_voice, $apiKey);
+            }
+        } catch (\Throwable) {
+            $audioUri = null;
+        }
+
+        return response()->json([
+            'call_id' => $callLog->id,
+            'greeting' => $greeting,
+            'audio_data_uri' => $audioUri,
+        ]);
+    }
+
+    public function turn(Request $request, CallLog $callLog, VoiceAiService $ai): JsonResponse
+    {
+        $request->validate([
+            'text' => ['nullable', 'string', 'max:2000'],
+            'audio_base64' => ['nullable', 'string'],
+            'mime_type' => ['nullable', 'string', 'max:80'],
+        ]);
+
+        $agent = $callLog->agent ?? VoiceAgent::query()->firstOrFail();
+        $history = $callLog->messages()
+            ->get(['role', 'content'])
+            ->map(fn ($m) => ['role' => $m->role, 'content' => $m->content])
+            ->all();
+
+        $res = $ai->converse(
+            agent: $agent,
+            history: $history,
+            userText: $request->input('text'),
+            audioBase64: $request->input('audio_base64'),
+            audioMimeType: $request->input('mime_type', 'audio/webm')
+        );
+
+        if ($res['caller_transcript'] !== '') {
+            $callLog->messages()->create([
+                'role' => 'caller',
+                'content' => $res['caller_transcript'],
+                'latency_ms' => 0,
+            ]);
+        }
+
+        if ($res['agent_reply'] !== '') {
+            $callLog->messages()->create([
+                'role' => 'agent',
+                'content' => $res['agent_reply'],
+                'latency_ms' => $res['latency_ms'],
+            ]);
+        }
+
+        if ($res['end_call']) {
+            $callLog->update([
+                'status' => 'completed',
+                'outcome' => $res['outcome'] !== 'ongoing' ? $res['outcome'] : 'completed',
+                'summary' => $res['summary'] ?: 'Browser test conversation completed.',
+                'duration_seconds' => $callLog->answered_at ? (int) $callLog->answered_at->diffInSeconds(now()) : 0,
+                'ended_at' => now(),
+            ]);
+        } else {
+            $callLog->update([
+                'outcome' => $res['outcome'],
+                'summary' => $res['summary'] ?: $callLog->summary,
+            ]);
+        }
+
+        return response()->json($res);
+    }
+
+    public function stop(CallLog $callLog): JsonResponse
+    {
+        if ($callLog->isLive()) {
+            $callLog->update([
+                'status' => 'completed',
+                'outcome' => $callLog->outcome !== 'ongoing' ? $callLog->outcome : 'completed',
+                'summary' => $callLog->summary ?: 'Browser voice session ended by user.',
+                'duration_seconds' => $callLog->answered_at ? (int) $callLog->answered_at->diffInSeconds(now()) : 0,
+                'ended_at' => now(),
+            ]);
+        }
+
+        return response()->json(['ok' => true]);
+    }
+}

@@ -1,0 +1,35 @@
+<?php
+
+use App\Http\Controllers\Api\BrowserVoiceController;
+use App\Http\Controllers\GitController;
+use App\Livewire\AgentsManager;
+use App\Livewire\BrowserStudio;
+use App\Livewire\CallLogsManager;
+use App\Livewire\CommandCenter;
+use App\Livewire\ContactsManager;
+use App\Livewire\SettingsManager;
+use Illuminate\Support\Facades\Route;
+
+Route::view('/', 'welcome');
+
+Route::middleware(['auth'])->group(function () {
+    Route::get('/dashboard', CommandCenter::class)->name('dashboard');
+    Route::get('/agents', AgentsManager::class)->name('agents');
+    Route::get('/contacts', ContactsManager::class)->name('contacts');
+    Route::get('/calls', CallLogsManager::class)->name('calls');
+    Route::get('/studio', BrowserStudio::class)->name('studio');
+    Route::get('/settings', SettingsManager::class)->name('settings');
+
+    Route::view('/profile', 'profile')->name('profile');
+
+    // Browser Mic Voice Simulator AJAX endpoints
+    Route::post('/studio/session/start', [BrowserVoiceController::class, 'start'])->name('studio.start');
+    Route::post('/studio/session/{callLog}/turn', [BrowserVoiceController::class, 'turn'])->name('studio.turn');
+    Route::post('/studio/session/{callLog}/stop', [BrowserVoiceController::class, 'stop'])->name('studio.stop');
+
+    // Git Self-Updater Diagnostic & Pull Routes
+    Route::get('/git-info', [GitController::class, 'info'])->name('git.info');
+    Route::post('/git-update', [GitController::class, 'update'])->name('git.update');
+});
+
+require __DIR__.'/auth.php';
