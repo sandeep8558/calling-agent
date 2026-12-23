@@ -23,7 +23,14 @@ class AiSetting extends Model
         'modem_firmware',
         'modem_sim_number',
         'modem_carrier',
+        'modem_network_type',
+        'modem_band',
+        'modem_operator_code',
+        'modem_registration',
         'modem_signal_csq',
+        'modem_rsrp',
+        'modem_rsrq',
+        'modem_sinr',
         'modem_volte_ready',
         'last_heartbeat_at',
     ];
@@ -36,6 +43,9 @@ class AiSetting extends Model
             'max_turns' => 'integer',
             'modem_connected' => 'boolean',
             'modem_signal_csq' => 'integer',
+            'modem_rsrp' => 'integer',
+            'modem_rsrq' => 'integer',
+            'modem_sinr' => 'integer',
             'modem_volte_ready' => 'boolean',
             'last_heartbeat_at' => 'datetime',
         ];
@@ -76,5 +86,51 @@ class AiSetting extends Model
     public function isWorkerOnline(): bool
     {
         return $this->last_heartbeat_at !== null && $this->last_heartbeat_at->gt(now()->subSeconds(15));
+    }
+
+    public function signalPercent(): int
+    {
+        if (! $this->isWorkerOnline() || ! $this->modem_connected || $this->modem_signal_csq <= 0 || $this->modem_signal_csq === 99) {
+            return 0;
+        }
+
+        return (int) min(100, max(5, round(($this->modem_signal_csq / 31) * 100)));
+    }
+
+    public function signalBars(): int
+    {
+        if (! $this->isWorkerOnline() || ! $this->modem_connected || $this->modem_signal_csq <= 0 || $this->modem_signal_csq === 99) {
+            return 0;
+        }
+
+        return match (true) {
+            $this->modem_signal_csq >= 24 => 5,
+            $this->modem_signal_csq >= 18 => 4,
+            $this->modem_signal_csq >= 13 => 3,
+            $this->modem_signal_csq >= 8 => 2,
+            default => 1,
+        };
+    }
+
+    public function signalQualityLabel(): string
+    {
+        return match ($this->signalBars()) {
+            5 => 'Excellent',
+            4 => 'Strong',
+            3 => 'Good',
+            2 => 'Fair',
+            1 => 'Weak',
+            default => 'Offline',
+        };
+    }
+
+    public function formattedSimNumber(): string
+    {
+        $digits = preg_replace('/\D+/', '', (string) $this->modem_sim_number);
+        if (strlen($digits) === 12 && str_starts_with($digits, '91')) {
+            return '+91 '.substr($digits, 2, 5).' '.substr($digits, 7);
+        }
+
+        return $digits !== '' ? '+'.$digits : 'Not detected';
     }
 }

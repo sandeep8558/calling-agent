@@ -1,18 +1,36 @@
 <div wire:poll.2500ms>
+    @php
+        $bars = $setting->signalBars();
+        $sigPct = $setting->signalPercent();
+        $sigQuality = $setting->signalQualityLabel();
+        $isNetLive = $workerOnline && $setting->modem_connected;
+    @endphp
+
     <x-slot name="header">
         <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div>
                 <h1 class="font-bold text-2xl text-slate-900 dark:text-white tracking-tight">AI Voice Command Center</h1>
-                <p class="text-sm text-slate-500 dark:text-slate-400 mt-0.5">Trigger live 4G VoLTE AI phone calls, monitor real-time transcripts, and manage your hardware bridge.</p>
+                <p class="text-sm text-slate-500 dark:text-slate-400 mt-0.5">Trigger live 4G VoLTE AI phone calls, monitor real-time cellular network telemetry, and view streaming transcripts.</p>
             </div>
             <div class="flex flex-wrap items-center gap-2.5">
-                <a href="{{ route('studio') }}" wire:navigate class="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-900 dark:bg-slate-800 text-white text-xs font-semibold hover:bg-slate-800 dark:hover:bg-slate-700 border border-slate-700 transition">
-                    <span class="h-2 w-2 rounded-full bg-violet-400"></span>
+                <!-- Live Network Header Pill -->
+                <div class="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700 text-xs">
+                    <div class="flex items-end gap-0.5 h-3.5" aria-label="Signal strength {{ $bars }} of 5 bars">
+                        @foreach ([1 => 'h-1.5', 2 => 'h-2', 3 => 'h-2.5', 4 => 'h-3', 5 => 'h-3.5'] as $bIdx => $bHeight)
+                            <span class="w-1 rounded-sm transition-all {{ $bHeight }} {{ $bars >= $bIdx ? ($bars >= 3 ? 'bg-emerald-500' : 'bg-amber-500') : 'bg-slate-300 dark:bg-slate-600' }}"></span>
+                        @endforeach
+                    </div>
+                    <span class="font-bold text-slate-900 dark:text-white">
+                        {{ $isNetLive ? ($setting->modem_carrier ?: '4G Network') : 'No Network' }}
+                    </span>
+                    @if ($isNetLive && $setting->modem_volte_ready)
+                        <span class="px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-bold text-[10px] uppercase tracking-wider">VoLTE</span>
+                    @endif
+                </div>
+
+                <a href="{{ route('studio') }}" wire:navigate class="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-900 dark:bg-indigo-600 text-white text-xs font-semibold hover:bg-slate-800 dark:hover:bg-indigo-500 transition">
+                    <span class="h-2 w-2 rounded-full bg-violet-300"></span>
                     <span>Test in Browser Mic</span>
-                </a>
-                <a href="{{ route('settings') }}" wire:navigate class="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-xs font-semibold border border-indigo-200 dark:border-indigo-800/70">
-                    <span class="h-2 w-2 rounded-full {{ ($workerOnline && $setting->modem_connected) ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500' }}"></span>
-                    <span>{{ ($workerOnline && $setting->modem_connected) ? ($setting->modem_carrier.' VoLTE Ready') : 'USB Worker Standby' }}</span>
                 </a>
             </div>
         </div>
@@ -25,20 +43,104 @@
             </div>
         @endif
 
+        <!-- Live Cellular Network & SIM Telemetry Banner -->
+        <div class="p-5 sm:p-6 rounded-3xl bg-gradient-to-br from-slate-900 via-slate-900 to-indigo-950 text-white border border-slate-800 shadow-md">
+            <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
+                <!-- Left: Carrier, Bars & Registration -->
+                <div class="flex items-center gap-4">
+                    <div class="h-14 w-14 rounded-2xl bg-white/10 border border-white/15 flex flex-col items-center justify-center shrink-0">
+                        <div class="flex items-end gap-1 h-6">
+                            @foreach ([1 => 'h-2', 2 => 'h-3', 3 => 'h-4', 4 => 'h-5', 5 => 'h-6'] as $bIdx => $bHeight)
+                                <span class="w-1.5 rounded-sm transition-all {{ $bHeight }} {{ $bars >= $bIdx ? ($bars >= 3 ? 'bg-emerald-400' : 'bg-amber-400') : 'bg-slate-700' }}"></span>
+                            @endforeach
+                        </div>
+                        <span class="text-[10px] font-bold text-slate-300 mt-1">{{ $sigPct }}%</span>
+                    </div>
+
+                    <div>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="text-xs uppercase tracking-wider font-semibold text-indigo-300">Active Cellular Network</span>
+                            <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold {{ $isNetLive ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30' : 'bg-amber-500/20 text-amber-300 border border-amber-400/30' }}">
+                                <span class="h-1.5 w-1.5 rounded-full {{ $isNetLive ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400' }}"></span>
+                                {{ $isNetLive ? ($setting->modem_registration ?: 'Registered (Home)') : 'Modem Standby' }}
+                            </span>
+                            @if ($isNetLive && $setting->modem_volte_ready)
+                                <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-500/25 text-indigo-200 border border-indigo-400/30">
+                                    HD VoLTE / IMS Ready
+                                </span>
+                            @endif
+                        </div>
+
+                        <div class="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                            <h2 class="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+                                {{ $isNetLive ? ($setting->modem_carrier ?: '4G LTE Network') : 'USB Modem Offline' }}
+                            </h2>
+                            <span class="text-sm font-mono text-slate-300">
+                                {{ $setting->formattedSimNumber() }}
+                            </span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Right: Live Radio & Signal Breakdown Pills -->
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 lg:min-w-[520px]">
+                    <div class="p-3 rounded-2xl bg-white/5 border border-white/10">
+                        <div class="text-[11px] text-slate-400 font-medium">Radio & LTE Band</div>
+                        <div class="mt-1 text-sm font-bold text-white truncate">
+                            {{ $setting->modem_band ?: ($setting->modem_network_type ?: '4G LTE') }}
+                        </div>
+                        <div class="text-[11px] text-indigo-300 truncate">
+                            {{ $setting->modem_network_type ?: 'E-UTRAN' }}{{ $setting->modem_operator_code ? ' • PLMN '.$setting->modem_operator_code : '' }}
+                        </div>
+                    </div>
+
+                    <div class="p-3 rounded-2xl bg-white/5 border border-white/10">
+                        <div class="text-[11px] text-slate-400 font-medium">Signal Quality</div>
+                        <div class="mt-1 text-sm font-bold {{ $bars >= 3 ? 'text-emerald-400' : ($bars >= 1 ? 'text-amber-400' : 'text-slate-400') }}">
+                            {{ $sigQuality }} ({{ $bars }}/5)
+                        </div>
+                        <div class="text-[11px] text-slate-300 font-mono">
+                            CSQ: {{ $setting->modem_signal_csq }}/31
+                        </div>
+                    </div>
+
+                    <div class="p-3 rounded-2xl bg-white/5 border border-white/10">
+                        <div class="text-[11px] text-slate-400 font-medium">RF Power (RSRP)</div>
+                        <div class="mt-1 text-sm font-bold font-mono text-white">
+                            {{ $setting->modem_rsrp !== null ? $setting->modem_rsrp.' dBm' : '—' }}
+                        </div>
+                        <div class="text-[11px] text-slate-300 font-mono">
+                            RSRQ: {{ $setting->modem_rsrq !== null ? $setting->modem_rsrq.' dB' : '—' }}
+                        </div>
+                    </div>
+
+                    <div class="p-3 rounded-2xl bg-white/5 border border-white/10">
+                        <div class="text-[11px] text-slate-400 font-medium">Modem Hardware</div>
+                        <div class="mt-1 text-xs font-bold text-white truncate">
+                            {{ $setting->modem_device_name ?: 'Quectel EC200U-CN' }}
+                        </div>
+                        <div class="text-[11px] text-slate-400 truncate">
+                            {{ $setting->last_heartbeat_at ? 'Sync '.$setting->last_heartbeat_at->diffForHumans() : 'Waiting for sync' }}
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
         <!-- KPI Metrics Grid -->
         <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             <div class="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm">
-                <div class="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">4G Modem & SIM</div>
-                <div class="mt-2 flex items-baseline justify-between">
+                <div class="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">SIM & Network Line</div>
+                <div class="mt-2 flex items-baseline justify-between gap-2">
                     <div class="text-lg font-bold text-slate-900 dark:text-white truncate">
-                        {{ $setting->modem_carrier ?: 'Quectel EC200U-CN' }}
+                        {{ $setting->modem_carrier ?: 'IND-JIO' }}
                     </div>
                     <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full {{ ($workerOnline && $setting->modem_volte_ready) ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300' }}">
-                        {{ ($workerOnline && $setting->modem_volte_ready) ? 'VoLTE Active' : 'Worker Offline' }}
+                        {{ $setting->modem_band ?: '4G VoLTE' }}
                     </span>
                 </div>
                 <div class="mt-1 text-xs text-slate-500 dark:text-slate-400 font-mono">
-                    SIM: {{ $setting->modem_sim_number ? '+'.$setting->modem_sim_number : '+91 80803 24209' }} • CSQ {{ $setting->modem_signal_csq }}/31
+                    {{ $setting->formattedSimNumber() }}
                 </div>
             </div>
 

@@ -133,7 +133,14 @@ class QuectelEC200UModem:
                 "firmware": "",
                 "sim_number": "",
                 "carrier": "",
+                "network_type": "",
+                "band": "",
+                "operator_code": "",
+                "registration": "Disconnected",
                 "signal_csq": 0,
+                "rsrp": None,
+                "rsrq": None,
+                "sinr": None,
                 "volte_ready": False,
             }
 
@@ -148,6 +155,50 @@ class QuectelEC200UModem:
                     csq = int(l.split(":")[1].split(",")[0].strip())
                 except Exception:
                     csq = 0
+
+        # Extended LTE signal metrics: +QCSQ: "LTE",<rssi>,<rsrp>,<sinr>,<rsrq>
+        rsrp, rsrq, sinr = None, None, None
+        qcsq_raw = self.send_at("AT+QCSQ", 0.1, 1.0)
+        for l in qcsq_raw.splitlines():
+            if "+QCSQ:" in l and "NOSERVICE" not in l.upper():
+                try:
+                    parts = [p.strip().strip('"') for p in l.split(":", 1)[1].split(",")]
+                    if len(parts) >= 5:
+                        rsrp = int(parts[2])
+                        sinr = int(parts[3])
+                        rsrq = int(parts[4])
+                except Exception:
+                    pass
+
+        # Network band & RAT info: +QNWINFO: "FDD LTE","405864","LTE BAND 3",1300
+        network_type, operator_code, band = "4G LTE", "", ""
+        qnw_raw = self.send_at("AT+QNWINFO", 0.1, 1.0)
+        for l in qnw_raw.splitlines():
+            if "+QNWINFO:" in l and "NO SERVICE" not in l.upper():
+                try:
+                    parts = [p.strip().strip('"') for p in l.split(":", 1)[1].split(",")]
+                    if len(parts) >= 3:
+                        network_type = parts[0] or "4G LTE"
+                        operator_code = parts[1]
+                        band = parts[2]
+                except Exception:
+                    pass
+
+        cereg_raw = self.send_at("AT+CEREG?", 0.1, 1.0)
+        reg_map = {
+            "0": "Not Registered",
+            "1": "Registered (Home)",
+            "2": "Searching Network...",
+            "3": "Registration Denied",
+            "4": "Unknown",
+            "5": "Registered (Roaming)",
+        }
+        registration = "Unknown"
+        for l in cereg_raw.splitlines():
+            if "+CEREG:" in l:
+                parts = [p.strip() for p in l.split(":", 1)[1].split(",")]
+                if len(parts) >= 2:
+                    registration = reg_map.get(parts[1], f"Status {parts[1]}")
 
         cops_raw = self.send_at("AT+COPS?", 0.1, 1.0)
         carrier = ""
@@ -172,7 +223,14 @@ class QuectelEC200UModem:
             "firmware": fw,
             "sim_number": sim_num,
             "carrier": carrier or "4G LTE",
+            "network_type": network_type,
+            "band": band,
+            "operator_code": operator_code,
+            "registration": registration,
             "signal_csq": csq if csq != 99 else 0,
+            "rsrp": rsrp,
+            "rsrq": rsrq,
+            "sinr": sinr,
             "volte_ready": volte_ready,
         }
 

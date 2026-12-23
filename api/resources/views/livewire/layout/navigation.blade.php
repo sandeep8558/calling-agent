@@ -164,17 +164,18 @@ new class extends Component
                     </div>
                 </a>
 
-                <!-- Live Hardware Status Pill -->
-                <div class="mb-5 px-3 py-2.5 rounded-2xl bg-slate-800/75 border border-slate-700/70">
+                <!-- Live Hardware & Network Status Pill -->
+                <div class="mb-5 px-3.5 py-3 rounded-2xl bg-slate-800/75 border border-slate-700/70 space-y-1.5">
                     <div class="flex items-center justify-between">
-                        <span class="text-[11px] uppercase tracking-wider font-semibold text-slate-400">USB 4G Modem</span>
-                        <span class="inline-flex items-center gap-1.5 text-xs font-semibold {{ $workerOnline ? 'text-emerald-400' : 'text-amber-400' }}">
+                        <span class="text-[11px] uppercase tracking-wider font-semibold text-slate-400">Network</span>
+                        <span class="inline-flex items-center gap-1.5 text-xs font-bold {{ $workerOnline ? 'text-emerald-400' : 'text-amber-400' }}">
                             <span class="h-2 w-2 rounded-full {{ $workerOnline ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400' }}"></span>
                             {{ $workerOnline ? ($navSetting->modem_carrier ?: 'Online') : 'Standby' }}
                         </span>
                     </div>
-                    <div class="text-xs text-slate-300 mt-1 truncate font-mono">
-                        {{ $navSetting->modem_sim_number ? '+'.$navSetting->modem_sim_number : 'Quectel EC200U-CN' }}
+                    <div class="flex items-center justify-between text-xs text-slate-300">
+                        <span class="font-mono truncate">{{ $navSetting->formattedSimNumber() }}</span>
+                        <span class="text-[11px] text-indigo-300 font-semibold">{{ $navSetting->modem_band ?: '4G VoLTE' }}</span>
                     </div>
                 </div>
 
