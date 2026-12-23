@@ -18,9 +18,10 @@ import requests
 from dotenv import load_dotenv
 
 from gemini_client import _INSTANT_HELPLINE_GREETINGS, GeminiVoiceBrain, warm_gemini_connection
+from live_agent import GeminiLiveCallSession
 from modem_ec200u import QuectelEC200UModem, stitch_call_recording
 from tts_engine import SpeechSynthesizer, warm_tts_connections
-from vad_audio import prepare_caller_audio
+from vad_audio import analyze_speech_tail, concat_8k_wavs, prepare_caller_audio
 
 
 load_dotenv()
@@ -38,6 +39,31 @@ _SILENCE_NUDGES = {
     "malayalam": ("ഹലോ, നിങ്ങൾ ലൈനിൽ ഉണ്ടോ?", "ശബ്ദം കേൾക്കാത്തതിനാൽ കോൾ അവസാനിപ്പിക്കുന്നു. നന്ദി!"),
     "bengali": ("হ্যালো, আপনি কি লাইনে আছেন?", "কোনো সাড়া না পাওয়ায় আমি কলটি রাখছি। ধন্যবাদ!"),
 }
+
+
+_BACKCHANNEL_TEXTS = {
+    "marathi": "हं, नक्कीच.",
+    "hindi": "जी, बिल्कुल।",
+    "hinglish": "Ji, bilkul.",
+    "tamil": "சரி.",
+    "gujarati": "જી, ચોક્कस.",
+    "telugu": "సరే.",
+    "kannada": "ಸರಿ.",
+    "malayalam": "ശരി.",
+    "bengali": "হ্যাঁ, নিশ্চয়ই।",
+    "punjabi": "ਜੀ।",
+    "urdu": "جی۔",
+    "nepali": "हजुर।",
+    "english": "Sure.",
+}
+
+
+def _resolve_backchannel_phrase(lang_hint: str) -> str:
+    low = (lang_hint or "").lower()
+    for k, phrase in _BACKCHANNEL_TEXTS.items():
+        if k in low:
+            return phrase
+    return "जी।"
 
 
 def _localized_silence_prompts(lang_hint: str) -> Tuple[str, str]:
@@ -189,7 +215,7 @@ def run_voice_conversation(
             # Synthesize & upload greeting BEFORE dialing so greeting plays at 0ms on pickup!
             t_tts = time.time()
             greet_wav, greet_dur = tts.synthesize_8k_wav(greeting_text, language_hint=target_greet_lang)
-            modem.upload_wav("turn.wav", greet_wav)
+            modem.upload_wav("turn_a.wav", greet_wav)
             print(f"[TTS] Greeting ready in {int((time.time() - t_tts) * 1000)}ms: {greeting_text!r}", flush=True)
 
             notify_async({"status": "dialing"})
@@ -231,7 +257,7 @@ def run_voice_conversation(
             # Inbound call: synthesize greeting (~0.5ms cached or ~200ms PyAV fast TTS) and answer immediately
             t_tts = time.time()
             greet_wav, greet_dur = tts.synthesize_8k_wav(greeting_text, language_hint=target_greet_lang)
-            modem.upload_wav("turn.wav", greet_wav)
+            modem.upload_wav("turn_a.wav", greet_wav)
             print(f"[TTS] Inbound greeting ready in {int((time.time() - t_tts) * 1000)}ms", flush=True)
 
             if not modem.answer():
@@ -241,16 +267,52 @@ def run_voice_conversation(
 
         print("[Call] Connected! Playing greeting...", flush=True)
         notify_async({"status": "in_progress", "answered": True})
-        time.sleep(0.20)
+        time.sleep(0.18)
 
-        modem.play_wav_in_call("turn.wav", greet_dur, should_abort_fn=lambda: abort_requested)
+        modem.play_wav_in_call("turn_a.wav", greet_dur, should_abort_fn=lambda: abort_requested)
         audio_segments.append(greet_wav)
         history.append({"role": "agent", "content": greeting_text})
         notify_async({"turn": {"role": "agent", "content": greeting_text, "latency_ms": 0}})
 
+        # Pre-upload 0ms instant backchannel ('हं, नक्कीच.' / 'जी, बिल्कुल।' / 'சரி.') onto UFS:ack.wav once!
+        ack_lang_uploaded = ""
+        ack_ready = False
+
+        def _sync_ack_on_modem(lang_for_ack: str):
+            nonlocal ack_lang_uploaded, ack_ready
+            phrase = _resolve_backchannel_phrase(lang_for_ack)
+            if phrase == ack_lang_uploaded and ack_ready:
+                return
+            try:
+                ack_wav, _ = tts.synthesize_8k_wav(phrase, language_hint=lang_for_ack)
+                if modem.upload_wav("ack.wav", ack_wav):
+                    ack_lang_uploaded = phrase
+                    ack_ready = True
+            except Exception:
+                pass
+
+        _sync_ack_on_modem(locked_language or language)
+
+        engine_mode = (os.getenv("VOICE_ENGINE_MODE") or "hedged_fast").strip().lower()
+        live_session: Optional[GeminiLiveCallSession] = None
+        if engine_mode == "gemini_live":
+            live_session = GeminiLiveCallSession(
+                api_key=gemini_key,
+                system_prompt=system_prompt,
+                agent_name=agent_name,
+                voice_name=tts_voice,
+                locked_language=locked_language,
+                contact_name=contact_name,
+                context_notes=context_notes,
+                workflow_type=workflow_type,
+            )
+            if not live_session.connect():
+                live_session = None
+
         silence_count = 0
         final_summary = "Conversation completed."
         final_outcome = "completed"
+        base_slice_sec = min(max(listen_seconds * 0.60, 1.9), 2.2)
 
         for turn_idx in range(1, max_turns + 1):
             if abort_requested or modem.get_active_call_state() != 0:
@@ -258,9 +320,11 @@ def run_voice_conversation(
                 break
 
             t_rec0 = time.time()
-            caller_wav = modem.record_caller_wav(
-                duration=listen_seconds,
-                fname="rec.wav",
+            caller_wav = modem.record_caller_adaptive(
+                tail_analyzer_fn=analyze_speech_tail,
+                concat_fn=concat_8k_wavs,
+                base_slice=base_slice_sec,
+                ext_slice=1.45,
                 should_abort_fn=lambda: abort_requested,
             )
             rec_elapsed = time.time() - t_rec0
@@ -273,7 +337,7 @@ def run_voice_conversation(
             t_turn0 = time.time()
             has_speech, trimmed_audio, trimmed_mime, trimmed_dur, peak, rms = prepare_caller_audio(caller_wav)
             print(
-                f"[Turn {turn_idx}/{max_turns}] Captured in {rec_elapsed:.2f}s -> "
+                f"[Turn {turn_idx}/{max_turns}] Adaptive listen {rec_elapsed:.2f}s -> "
                 f"VAD speech={has_speech} ({trimmed_dur:.1f}s {trimmed_mime}, {len(trimmed_audio)}B, peak={peak}, rms={rms})",
                 flush=True,
             )
@@ -281,24 +345,69 @@ def run_voice_conversation(
             if not has_speech:
                 silence_count += 1
                 nudge_msg, bye_msg = _localized_silence_prompts(locked_language or language)
+                slot_sil = "turn_a.wav" if (turn_idx % 2 == 1) else "turn_b.wav"
                 if silence_count >= 2:
                     bye_wav, bye_dur = tts.synthesize_8k_wav(bye_msg, language_hint=locked_language or language)
-                    modem.upload_wav("turn.wav", bye_wav)
-                    modem.play_wav_in_call("turn.wav", bye_dur)
-                    audio_segments.append(bye_wav)
-                    notify_async({"turn": {"role": "agent", "content": bye_msg, "latency_ms": 0}})
+                    if modem.upload_wav(slot_sil, bye_wav):
+                        modem.play_wav_in_call(slot_sil, bye_dur)
+                        audio_segments.append(bye_wav)
+                        notify_async({"turn": {"role": "agent", "content": bye_msg, "latency_ms": 0}})
                     final_summary = "Caller connected but remained silent."
                     break
                 else:
                     nudge_wav, nudge_dur = tts.synthesize_8k_wav(nudge_msg, language_hint=locked_language or language)
-                    modem.upload_wav("turn.wav", nudge_wav)
-                    modem.play_wav_in_call("turn.wav", nudge_dur)
-                    audio_segments.append(nudge_wav)
-                    history.append({"role": "agent", "content": nudge_msg})
-                    notify_async({"turn": {"role": "agent", "content": nudge_msg, "latency_ms": 0}})
+                    if modem.upload_wav(slot_sil, nudge_wav):
+                        modem.play_wav_in_call(slot_sil, nudge_dur)
+                        audio_segments.append(nudge_wav)
+                        history.append({"role": "agent", "content": nudge_msg})
+                        notify_async({"turn": {"role": "agent", "content": nudge_msg, "latency_ms": 0}})
                     continue
 
-            # Early-stream parallel TTS queue: starts TTS the millisecond "agent_reply" appears in Gemini's SSE stream!
+            # Instant 0ms backchannel ('हं, नक्कीच.' / 'जी, बिल्कुल।') plays immediately while AI thinks!
+            played_backchannel = False
+            if ack_ready and not abort_requested:
+                played_backchannel = modem.start_wav_nonblocking("ack.wav")
+
+            slot_wav = "turn_a.wav" if (turn_idx % 2 == 1) else "turn_b.wav"
+
+            # Optional Gemini Live native speech-to-speech path (automatic fallback to hedged_fast!)
+            if live_session is not None:
+                try:
+                    live_wav, live_dur, live_meta = live_session.send_audio_turn(trimmed_audio)
+                    if played_backchannel:
+                        modem.stop_playback()
+                    if modem.upload_wav(slot_wav, live_wav):
+                        total_pause_ms = int((time.time() - t_turn0) * 1000)
+                        modem.play_wav_in_call(slot_wav, live_dur, should_abort_fn=lambda: abort_requested)
+                        audio_segments.append(live_wav)
+                        c_tx = live_meta.get("caller_transcript") or "(voice)"
+                        a_tx = live_meta.get("agent_reply") or "(spoken audio)"
+                        history.append({"role": "caller", "content": c_tx})
+                        history.append({"role": "agent", "content": a_tx})
+                        notify_async(
+                            {
+                                "messages": [
+                                    {"role": "caller", "content": c_tx, "latency_ms": 0},
+                                    {"role": "agent", "content": a_tx, "latency_ms": total_pause_ms},
+                                ],
+                                "extracted_data": live_meta.get("extracted_data") or {},
+                                "selected_language": live_meta.get("selected_language") or locked_language or None,
+                                "explicit_language_change": bool(live_meta.get("explicit_language_change")),
+                            }
+                        )
+                        if live_meta.get("outcome"):
+                            final_outcome = live_meta["outcome"]
+                        if live_meta.get("summary"):
+                            final_summary = live_meta["summary"]
+                        if live_meta.get("end_call"):
+                            break
+                        continue
+                except Exception as live_err:
+                    print(f"  [Gemini Live Fallback -> Hedged Fast] {live_err}", flush=True)
+                    live_session.close()
+                    live_session = None
+
+            # Early-stream parallel TTS queue + Hedged thinkingBudget=0 LLM (~1.15s total processing!)
             seg_queue: "queue.Queue[Optional[Tuple[bytes, float]]]" = queue.Queue()
             tts_started = threading.Event()
 
@@ -346,19 +455,20 @@ def run_voice_conversation(
             final_summary = ai_res.get("summary") or final_summary
             extracted_data = ai_res.get("extracted_data") if isinstance(ai_res.get("extracted_data"), dict) else {}
             latency_ms = ai_res.get("latency_ms", 0)
+            model_used = ai_res.get("model_used", "gemini-3.1-flash-lite")
 
-            # Lock customer language permanently once detected on Turn 1 or explicitly changed!
+            lang_changed_now = False
             if selected_lang and "auto-detect" not in selected_lang.lower():
                 if explicit_switch or not locked_language:
                     locked_language = selected_lang
+                    lang_changed_now = True
                     print(f"  [Lang Lock] Customer language locked to: {locked_language!r}", flush=True)
 
             print(f"  Caller [{locked_language or selected_lang or 'auto'}]: {caller_text!r}", flush=True)
-            print(f"  Agent (Gemini full JSON {latency_ms}ms): {agent_reply!r} [end={end_call}]", flush=True)
+            print(f"  Agent ({model_used} {latency_ms}ms): {agent_reply!r} [end={end_call}]", flush=True)
             if extracted_data:
                 print(f"  Extracted: {extracted_data}", flush=True)
 
-            # Fire Laravel DB sync in background thread immediately so audio playback starts with 0ms wait!
             if caller_text:
                 silence_count = 0
                 history.append({"role": "caller", "content": caller_text})
@@ -382,26 +492,34 @@ def run_voice_conversation(
                 )
 
             if agent_reply and not abort_requested:
-                # Ensure TTS stream is launched even if early regex didn't trigger during SSE
                 _launch_parallel_tts(agent_reply, locked_language or selected_lang or language)
 
                 first_seg = True
                 total_pause_ms = 0
                 while not abort_requested:
                     try:
-                        item = seg_queue.get(timeout=9.0)
+                        item = seg_queue.get(timeout=8.0)
                     except queue.Empty:
                         break
                     if item is None:
                         break
 
                     seg_wav, seg_dur = item
-                    modem.upload_wav("turn.wav", seg_wav)
+                    if not modem.upload_wav(slot_wav, seg_wav):
+                        print("  [Call] Caller disconnected during WAV upload.", flush=True)
+                        abort_requested = True
+                        break
                     if first_seg:
+                        if played_backchannel:
+                            modem.stop_playback()
                         total_pause_ms = int((time.time() - t_turn0) * 1000)
-                        print(f"  [Audio] Speaking in {total_pause_ms}ms total turn pause!", flush=True)
+                        print(
+                            f"  [Telemetry] listen={int(rec_elapsed*1000)}ms | llm={latency_ms}ms | "
+                            f"total_turn_pause={total_pause_ms}ms (0ms backchannel={'yes' if played_backchannel else 'no'})",
+                            flush=True,
+                        )
                         first_seg = False
-                    played = modem.play_wav_in_call("turn.wav", seg_dur, should_abort_fn=lambda: abort_requested)
+                    played = modem.play_wav_in_call(slot_wav, seg_dur, should_abort_fn=lambda: abort_requested)
                     audio_segments.append(seg_wav)
                     if not played:
                         break
@@ -410,8 +528,14 @@ def run_voice_conversation(
                     history.append({"role": "agent", "content": agent_reply})
                     notify_async({"turn": {"role": "agent", "content": agent_reply, "latency_ms": total_pause_ms}})
 
+            if lang_changed_now and not end_call and not abort_requested:
+                _sync_ack_on_modem(locked_language)
+
             if end_call:
                 break
+
+        if live_session is not None:
+            live_session.close()
 
         duration_sec = int(time.time() - answered_time) if answered_time else 0
         modem.hangup()

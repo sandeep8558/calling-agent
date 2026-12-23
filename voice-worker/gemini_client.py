@@ -1,7 +1,9 @@
 import base64
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timedelta, timezone
 import json
 import re
+import threading
 import time
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -13,6 +15,10 @@ FALLBACK_MODELS = [
     "gemini-flash-lite-latest",
     "gemini-3.5-flash-lite",
 ]
+
+# Models that accept thinkingConfig={"thinkingBudget": 0} (~938ms first token, zero thinking stalls!)
+_ZERO_THINK_MODELS = {"gemini-3.1-flash-lite", "gemini-3.1-flash-lite-preview", "gemini-3.5-flash-lite"}
+_HEDGE_POOL = ThreadPoolExecutor(max_workers=4)
 
 # Persistent IPv4 thread-safe keep-alive pool to Google Generative Language API (eliminates IPv6 Happy Eyeballs spikes!)
 _GEMINI_HTTP = httpx.Client(
@@ -220,71 +226,135 @@ Return STRICT JSON with keys in this exact order:
 {{"selected_language": "...", "agent_reply": "...", "caller_transcript": "...", "explicit_language_change": false, "end_call": false, "outcome": "ongoing|interested|completed|callback_requested|busy|network_issue|not_interested|do_not_call", "summary": "...", "extracted_data": {{}}}}"""
 
         audio_b64 = base64.b64encode(audio_bytes).decode("ascii")
-        payload = {
-            "contents": [
-                {
-                    "role": "user",
-                    "parts": [
-                        {"text": instruction},
-                        {"inlineData": {"mimeType": audio_mime, "data": audio_b64}},
-                    ],
-                }
-            ],
-            "generationConfig": {
+        contents_block = [
+            {
+                "role": "user",
+                "parts": [
+                    {"text": instruction},
+                    {"inlineData": {"mimeType": audio_mime, "data": audio_b64}},
+                ],
+            }
+        ]
+
+        early_lock = threading.Lock()
+        early_dispatched = [False]
+        cancel_ev = threading.Event()
+
+        def _dispatch_early_once(reply_txt: str, lang_txt: str):
+            if on_early_reply is None:
+                return
+            with early_lock:
+                if early_dispatched[0]:
+                    return
+                early_dispatched[0] = True
+            on_early_reply(reply_txt, lang_txt)
+
+        def _run_single_model(model_name: str) -> Dict:
+            gen_cfg: Dict = {
                 "responseMimeType": "application/json",
                 "temperature": 0.3,
                 "maxOutputTokens": 240,
-            },
-        }
+            }
+            if model_name in _ZERO_THINK_MODELS:
+                gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+
+            req_payload = {"contents": contents_block, "generationConfig": gen_cfg}
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:streamGenerateContent?alt=sse&key={self.api_key}"
+            t0 = time.time()
+            raw_acc = ""
+            local_early = False
+
+            with _GEMINI_HTTP.stream("POST", url, json=req_payload) as resp:
+                if resp.status_code != 200:
+                    raise RuntimeError(f"{model_name} HTTP {resp.status_code}")
+
+                for line in resp.iter_lines():
+                    if cancel_ev.is_set():
+                        raise RuntimeError(f"{model_name} cancelled (hedge peer won)")
+                    if not line or not line.startswith("data:"):
+                        continue
+                    chunk_obj = json.loads(line[5:].strip())
+                    for part in chunk_obj.get("candidates", [{}])[0].get("content", {}).get("parts", []):
+                        txt = part.get("text")
+                        if txt:
+                            raw_acc += txt
+
+                    if not local_early:
+                        m_rep = _EARLY_REPLY_RE.search(raw_acc)
+                        if m_rep:
+                            try:
+                                early_reply = json.loads(f'"{m_rep.group(1)}"').strip()
+                                m_lang = _EARLY_LANG_RE.search(raw_acc)
+                                early_lang = (
+                                    json.loads(f'"{m_lang.group(1)}"').strip()
+                                    if m_lang
+                                    else (active_lock or language)
+                                )
+                                if early_reply:
+                                    local_early = True
+                                    _dispatch_early_once(early_reply, early_lang)
+                            except Exception:
+                                pass
+
+            parsed = json.loads(raw_acc.strip() or "{}")
+            if not isinstance(parsed, dict) or not parsed:
+                raise RuntimeError(f"{model_name} empty JSON")
+            parsed["latency_ms"] = int((time.time() - t0) * 1000)
+            parsed["model_used"] = model_name
+            if active_lock and not parsed.get("explicit_language_change"):
+                parsed["selected_language"] = active_lock
+            return parsed
+
+        # Hedged execution: fire primary (thinkingBudget=0 -> ~940ms) immediately;
+        # if no early reply token arrives within 1.25s, fire hedged backup model in parallel & take first winner!
+        primary_model = self.models[0]
+        hedge_model = self.models[1] if len(self.models) > 1 else primary_model
+
+        f_primary = _HEDGE_POOL.submit(_run_single_model, primary_model)
+        done_set, _ = wait([f_primary], timeout=1.25, return_when=FIRST_COMPLETED)
+
+        if f_primary in done_set:
+            try:
+                return f_primary.result()
+            except Exception:
+                pass
+
+        # If primary already fired early reply within 1.25s, let it finish without wasting a 2nd request
+        with early_lock:
+            already_streaming = early_dispatched[0]
+
+        if already_streaming and not f_primary.done():
+            try:
+                return f_primary.result(timeout=6.0)
+            except Exception:
+                pass
+
+        # Primary stalled > 1.25s (or failed) -> fire hedged parallel request to eliminate 5-14s tail spikes!
+        print(f"  [Hedge] Primary {primary_model} >1.25s; firing parallel {hedge_model}!", flush=True)
+        f_hedge = _HEDGE_POOL.submit(_run_single_model, hedge_model)
+        active_futs = [f for f in (f_primary, f_hedge) if not f.done()] or [f_hedge]
 
         last_err = None
-        for model in self.models:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse&key={self.api_key}"
-            t0 = time.time()
-            early_fired = False
-            raw_acc = ""
+        while active_futs:
+            done_now, pending_now = wait(active_futs, timeout=9.0, return_when=FIRST_COMPLETED)
+            if not done_now:
+                last_err = "Hedged requests timed out"
+                break
+            for fin in done_now:
+                try:
+                    winner = fin.result()
+                    cancel_ev.set()
+                    return winner
+                except Exception as e:
+                    last_err = str(e)
+            active_futs = list(pending_now)
+
+        # Last-resort fallback model if both primary and hedge errored
+        for fb in self.models[2:]:
             try:
-                with _GEMINI_HTTP.stream("POST", url, json=payload) as resp:
-                    if resp.status_code != 200:
-                        last_err = f"{model} HTTP {resp.status_code}"
-                        continue
-
-                    for line in resp.iter_lines():
-                        if not line or not line.startswith("data:"):
-                            continue
-                        chunk_obj = json.loads(line[5:].strip())
-                        for part in chunk_obj.get("candidates", [{}])[0].get("content", {}).get("parts", []):
-                            txt = part.get("text")
-                            if txt:
-                                raw_acc += txt
-
-                        # Fire TTS in parallel the instant "agent_reply": "..." closes (~400ms before full JSON finishes!)
-                        if not early_fired and on_early_reply is not None:
-                            m_rep = _EARLY_REPLY_RE.search(raw_acc)
-                            if m_rep:
-                                try:
-                                    early_reply = json.loads(f'"{m_rep.group(1)}"').strip()
-                                    m_lang = _EARLY_LANG_RE.search(raw_acc)
-                                    early_lang = (
-                                        json.loads(f'"{m_lang.group(1)}"').strip()
-                                        if m_lang
-                                        else (active_lock or language)
-                                    )
-                                    if early_reply:
-                                        early_fired = True
-                                        on_early_reply(early_reply, early_lang)
-                                except Exception:
-                                    pass
-
-                parsed = json.loads(raw_acc.strip() or "{}")
-                if isinstance(parsed, dict) and parsed:
-                    parsed["latency_ms"] = int((time.time() - t0) * 1000)
-                    parsed["model_used"] = model
-                    if active_lock and not parsed.get("explicit_language_change"):
-                        parsed["selected_language"] = active_lock
-                    return parsed
+                cancel_ev.clear()
+                return _run_single_model(fb)
             except Exception as e:
-                last_err = f"{model}: {e}"
-                continue
+                last_err = str(e)
 
         raise RuntimeError(f"All Gemini voice models failed. Last error: {last_err}")

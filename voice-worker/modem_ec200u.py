@@ -83,10 +83,24 @@ class QuectelEC200UModem:
 
         usb.util.claim_interface(self.dev, AT_INTERFACE)
         self.claimed = True
-        self.send_at("AT", wait=0.1, max_wait=1.0)
-        self.send_at("AT+CLIP=1", wait=0.1, max_wait=1.0)
-        self.send_at("AT+CLVL=5", wait=0.1, max_wait=1.0)
+        self.send_at("AT", wait=0.05, max_wait=1.0)
+        self.send_at("AT+CLIP=1", wait=0.05, max_wait=1.0)
+        self.send_at("AT+CLVL=5", wait=0.05, max_wait=1.0)
+        self.cleanup_stale_wavs()
         return True
+
+    def cleanup_stale_wavs(self):
+        """Purges leftover UFS:*.wav files on connect so the 1.49 MB UFS flash partition never fills up."""
+        try:
+            listing = self.send_at('AT+QFLST="*"', 0.02, 1.2)
+            for line in listing.splitlines():
+                if "+QFLST:" in line and ".wav" in line.lower():
+                    qparts = line.split('"')
+                    if len(qparts) >= 2:
+                        fname = qparts[1].replace("UFS:", "")
+                        self.delete_ufs_file(fname)
+        except Exception:
+            pass
 
     def close(self):
         if self.dev is not None and self.claimed:
@@ -288,46 +302,93 @@ class QuectelEC200UModem:
     def delete_ufs_file(self, fname: str):
         self.send_at(f'AT+QFDEL="{fname}"', 0.01, 0.6)
 
-    def upload_wav(self, fname: str, wav_bytes: bytes):
-        self.delete_ufs_file(fname)
-        self.drain(12)
-        self.dev.write(EP_OUT, f'AT+QFUPL="{fname}",{len(wav_bytes)},5\r\n'.encode("utf-8"), timeout=1000)
+    def _avoid_usb_zlp_boundary(self, wav_bytes: bytes) -> bytes:
+        """Pads 2 silent PCM bytes if len(wav_bytes) is an exact multiple of 64 to prevent USB bulk ZLP stalls."""
+        if len(wav_bytes) < 44 or (len(wav_bytes) % 64) != 0 or not wav_bytes.startswith(b"RIFF"):
+            return wav_bytes
+        riff_size = struct.unpack_from("<I", wav_bytes, 4)[0] + 2
+        data_pos = wav_bytes.find(b"data", 12, 64)
+        if data_pos == -1:
+            return wav_bytes
+        data_size = struct.unpack_from("<I", wav_bytes, data_pos + 4)[0] + 2
+        ba = bytearray(wav_bytes)
+        struct.pack_into("<I", ba, 4, riff_size)
+        struct.pack_into("<I", ba, data_pos + 4, data_size)
+        ba.extend(b"\x00\x00")
+        return bytes(ba)
 
-        resp = b""
-        t0 = time.time()
-        while time.time() - t0 < 2.5:
-            try:
-                resp += bytes(self.dev.read(EP_IN, 1024, timeout=30))
-                if b"CONNECT" in resp or b"ERROR" in resp:
-                    break
-            except Exception:
-                pass
-        if b"CONNECT" not in resp:
-            raise RuntimeError(f"QFUPL failed for {fname}: {resp!r}")
+    def upload_wav(self, fname: str, wav_bytes: bytes) -> bool:
+        """
+        Uploads an 8kHz mono WAV to UFS:<fname> safely.
+        Returns False gracefully if caller hung up mid-upload instead of crashing the call!
+        """
+        wav_bytes = self._avoid_usb_zlp_boundary(wav_bytes)
 
-        # Critical 90ms mux switch settle so RIFF header byte 0 is preserved
-        time.sleep(0.09)
-        for i in range(0, len(wav_bytes), 8192):
-            self.dev.write(EP_OUT, wav_bytes[i : i + 8192], timeout=2500)
+        for attempt in range(2):
+            self.delete_ufs_file(fname)
+            pre_urc = self.drain(12)
+            if "NO CARRIER" in pre_urc:
+                return False
 
-        out = b""
-        t1 = time.time()
-        while time.time() - t1 < 3.5:
-            try:
-                out += bytes(self.dev.read(EP_IN, 2048, timeout=35))
-                if (b"+QFUPL:" in out and b"OK" in out) or b"ERROR" in out:
-                    break
-            except Exception:
-                pass
+            self.dev.write(EP_OUT, f'AT+QFUPL="{fname}",{len(wav_bytes)},3\r\n'.encode("utf-8"), timeout=1000)
 
-        txt = out.decode(errors="replace")
-        if f"+QFUPL: {len(wav_bytes)}" not in txt:
-            raise RuntimeError(f"WAV byte count mismatch on {fname}: {txt.strip()}")
+            resp = b""
+            t0 = time.time()
+            while time.time() - t0 < 2.2:
+                try:
+                    resp += bytes(self.dev.read(EP_IN, 1024, timeout=30))
+                    if b"CONNECT" in resp or b"ERROR" in resp or b"NO CARRIER" in resp:
+                        break
+                except Exception:
+                    pass
+
+            if b"NO CARRIER" in resp:
+                return False
+            if b"CONNECT" not in resp:
+                if attempt == 0:
+                    time.sleep(0.05)
+                    continue
+                return False
+
+            # Critical 85ms mux switch settle so RIFF header byte 0 is preserved
+            time.sleep(0.085)
+            for i in range(0, len(wav_bytes), 8192):
+                self.dev.write(EP_OUT, wav_bytes[i : i + 8192], timeout=2500)
+
+            out = b""
+            t1 = time.time()
+            while time.time() - t1 < 3.8:
+                try:
+                    out += bytes(self.dev.read(EP_IN, 2048, timeout=40))
+                    if (b"+QFUPL:" in out and b"OK" in out) or b"ERROR" in out or b"NO CARRIER" in out:
+                        break
+                except Exception:
+                    pass
+
+            txt = out.decode(errors="replace")
+            if "NO CARRIER" in txt:
+                return False
+            if f"+QFUPL: {len(wav_bytes)}" in txt:
+                return True
+            if attempt == 0:
+                time.sleep(0.06)
+
+        print(f"[Modem Warning] WAV upload retry exhausted on {fname} ({len(wav_bytes)}B)", flush=True)
+        return False
+
+    def start_wav_nonblocking(self, fname: str) -> bool:
+        """Fires UFS:<fname> playback (e.g. 0ms pre-uploaded backchannel 'जी...') and returns immediately (~15ms)!"""
+        resp = self.send_at(f'AT+QPSND=1,"UFS:{fname}",0,1,0', 0.012, 0.8)
+        return "ERROR" not in resp and "+QPSND: 0," not in resp and "NO CARRIER" not in resp
+
+    def stop_playback(self):
+        """Stops any currently playing backchannel before starting the main reply WAV."""
+        self.send_at("AT+QPSND=0", 0.01, 0.5)
 
     def play_wav_in_call(self, fname: str, duration: float, should_abort_fn=None) -> bool:
         """Plays UFS:<fname> into the active call uplink (ulmute=1 unmuted, dlmute=0)."""
         resp = self.send_at(f'AT+QPSND=1,"UFS:{fname}",0,1,0', 0.015, 1.5)
-        if "ERROR" in resp or "+QPSND: 0," in resp:
+        if "ERROR" in resp or "+QPSND: 0," in resp or "NO CARRIER" in resp:
             return False
 
         t0 = time.time()
@@ -340,7 +401,7 @@ class QuectelEC200UModem:
                 break
         return True
 
-    def record_caller_wav(self, duration: float = 3.2, fname: str = "rec.wav", should_abort_fn=None) -> Optional[bytes]:
+    def record_caller_wav(self, duration: float = 2.1, fname: str = "rec.wav", should_abort_fn=None) -> Optional[bytes]:
         """Records caller voice from active VoLTE call and downloads WAV bytes over USB 2.0."""
         self.delete_ufs_file(fname)
         r = self.send_at(f'AT+QAUDRD=1,"{fname}",13,1', 0.015, 1.2)
@@ -356,24 +417,24 @@ class QuectelEC200UModem:
             if should_abort_fn and should_abort_fn():
                 aborted = True
                 break
-            wait_ms = max(10, min(50, int(rem * 1000)))
+            wait_ms = max(10, min(45, int(rem * 1000)))
             urc = self.drain(wait_ms)
             if "NO CARRIER" in urc:
                 aborted = True
                 break
 
-        self.send_at("AT+QAUDRD=0", 0.02, 1.0)
+        self.send_at("AT+QAUDRD=0", 0.015, 0.9)
         if aborted and self.get_active_call_state() != 0:
             return None
 
-        # Download UFS:rec.wav over USB bulk with tight 40ms chunks
-        self.drain(12)
+        # Download UFS:<fname> over USB bulk with tight 35ms chunks
+        self.drain(10)
         self.dev.write(EP_OUT, f'AT+QFDWL="UFS:{fname}"\r\n'.encode("utf-8"), timeout=1000)
         raw = b""
         td = time.time()
-        while time.time() - td < 3.0:
+        while time.time() - td < 2.8:
             try:
-                chunk = bytes(self.dev.read(EP_IN, 16384, timeout=40))
+                chunk = bytes(self.dev.read(EP_IN, 16384, timeout=35))
                 if not chunk:
                     break
                 raw += chunk
@@ -391,3 +452,50 @@ class QuectelEC200UModem:
         end_idx = raw.rfind(b"+QFDWL:")
         wav_bytes = raw[nl + 1 : end_idx].rstrip(b"\r\n")
         return wav_bytes if wav_bytes.startswith(b"RIFF") else None
+
+    def record_caller_adaptive(
+        self,
+        tail_analyzer_fn,
+        concat_fn,
+        base_slice: float = 2.1,
+        ext_slice: float = 1.45,
+        should_abort_fn=None,
+    ) -> Optional[bytes]:
+        """
+        Smart Adaptive Endpointing over EC200U-CN:
+          - Finishes in 2.1s on short utterances ('हो', 'आपलं नाव काय?', 'एक घंटे में') — saving ~1.4s!
+          - Automatically extends up to ~5.0s if Silero VAD sees the caller is still speaking at slice end!
+        """
+        s1 = self.record_caller_wav(duration=base_slice, fname="rec_a.wav", should_abort_fn=should_abort_fn)
+        if not s1:
+            return None
+
+        has_sp1, tail_active1 = tail_analyzer_fn(s1)
+        if has_sp1 and not tail_active1:
+            # Caller already spoke and paused >= 260ms before end of slice 1 -> return immediately!
+            return s1
+
+        if not has_sp1:
+            # Caller took a breath before answering -> give one 1.15s grace slice
+            s2 = self.record_caller_wav(duration=1.15, fname="rec_b.wav", should_abort_fn=should_abort_fn)
+            if not s2:
+                return s1
+            has_sp2, tail_active2 = tail_analyzer_fn(s2)
+            if not has_sp2:
+                return concat_fn([s1, s2])
+            if not tail_active2:
+                return concat_fn([s1, s2])
+            s3 = self.record_caller_wav(duration=ext_slice, fname="rec_a.wav", should_abort_fn=should_abort_fn)
+            return concat_fn([s1, s2, s3] if s3 else [s1, s2])
+
+        # Caller was mid-sentence at 2.1s -> capture continuation slice 2!
+        s2 = self.record_caller_wav(duration=ext_slice, fname="rec_b.wav", should_abort_fn=should_abort_fn)
+        if not s2:
+            return s1
+        _, tail_active2 = tail_analyzer_fn(s2)
+        if not tail_active2:
+            return concat_fn([s1, s2])
+
+        # Long address / turf details -> capture slice 3 (up to ~5.0s total)
+        s3 = self.record_caller_wav(duration=ext_slice, fname="rec_a.wav", should_abort_fn=should_abort_fn)
+        return concat_fn([s1, s2, s3] if s3 else [s1, s2])

@@ -27,6 +27,26 @@
                     </button>
                 </div>
 
+                @php
+                    $turnLatencies = $selectedCall->messages->where('role', 'agent')->where('latency_ms', '>', 0)->pluck('latency_ms')->sort()->values();
+                    $avgLat = $turnLatencies->isNotEmpty() ? (int) round($turnLatencies->avg()) : null;
+                    $minLat = $turnLatencies->first();
+                    $p95Lat = $turnLatencies->isNotEmpty() ? $turnLatencies->get((int) floor(($turnLatencies->count() - 1) * 0.95)) : null;
+                @endphp
+                @if ($avgLat !== null)
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                        <div class="px-3.5 py-2 rounded-2xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-800/50 text-emerald-900 dark:text-emerald-200">
+                            <span class="font-semibold">Fastest Turn:</span> {{ $minLat }}ms
+                        </div>
+                        <div class="px-3.5 py-2 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200">
+                            <span class="font-semibold">Average Turn Latency:</span> {{ $avgLat }}ms
+                        </div>
+                        <div class="px-3.5 py-2 rounded-2xl bg-amber-50/80 dark:bg-amber-950/40 border border-amber-200/70 dark:border-amber-800/50 text-amber-900 dark:text-amber-200">
+                            <span class="font-semibold">P95 Turn Latency:</span> {{ $p95Lat }}ms
+                        </div>
+                    </div>
+                @endif
+
                 @if ($selectedCall->summary)
                     <div class="p-3.5 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-200/70 dark:border-indigo-800/60 text-xs text-indigo-950 dark:text-indigo-200">
                         <span class="font-bold">AI Call Summary:</span> {{ $selectedCall->summary }}

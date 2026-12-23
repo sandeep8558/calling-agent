@@ -164,15 +164,20 @@ PROMPT;
 
         foreach ($models as $model) {
             $t0 = microtime(true);
+            $genCfg = [
+                'responseMimeType' => 'application/json',
+                'temperature' => 0.35,
+                'maxOutputTokens' => 260,
+            ];
+            if (in_array($model, ['gemini-3.1-flash-lite', 'gemini-3.1-flash-lite-preview', 'gemini-3.5-flash-lite'], true)) {
+                $genCfg['thinkingConfig'] = ['thinkingBudget' => 0];
+            }
+
             $response = Http::timeout(15)->post(
                 "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$apiKey}",
                 [
                     'contents' => [['role' => 'user', 'parts' => $parts]],
-                    'generationConfig' => [
-                        'responseMimeType' => 'application/json',
-                        'temperature' => 0.35,
-                        'maxOutputTokens' => 260,
-                    ],
+                    'generationConfig' => $genCfg,
                 ]
             );
 
