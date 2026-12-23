@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Storage;
 class CallLog extends Model
 {
     protected $fillable = [
+        'ai_task_id',
         'voice_agent_id',
         'contact_id',
         'initiated_by',
@@ -49,6 +50,11 @@ class CallLog extends Model
             'answered_at' => 'datetime',
             'ended_at' => 'datetime',
         ];
+    }
+
+    public function aiTask(): BelongsTo
+    {
+        return $this->belongsTo(AiTask::class, 'ai_task_id');
     }
 
     public function agent(): BelongsTo

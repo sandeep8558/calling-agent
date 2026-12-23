@@ -87,9 +87,101 @@ class CallingAgentPlatformTest extends TestCase
         $this->seed();
         $user = User::firstOrFail();
 
-        foreach (['/dashboard', '/turf-workflows', '/agents', '/contacts', '/calls', '/studio', '/settings', '/git-info'] as $uri) {
+        foreach (['/dashboard', '/tasks', '/turf-workflows', '/agents', '/contacts', '/calls', '/studio', '/settings', '/git-info'] as $uri) {
             $this->actingAs($user)->get($uri)->assertOk();
         }
+    }
+
+    public function test_autonomous_ai_task_plans_executes_calls_and_generates_handover_report(): void
+    {
+        Http::fake([
+            'https://generativelanguage.googleapis.com/*' => Http::sequence()
+                ->push([
+                    'candidates' => [[
+                        'content' => ['parts' => [[
+                            'text' => json_encode([
+                                'title' => 'Onboard Dange Sports Turf',
+                                'workflow_type' => 'onboarding',
+                                'strategy_summary' => 'Call Sandeep to collect Box Cricket rates and send WhatsApp bot.',
+                                'steps' => ['Dial Sandeep', 'Collect weekday/weekend pricing', 'Send WA bot', 'Deliver report'],
+                                'custom_greeting' => 'Namaste {name}! Calling from turf.infoleena.com to onboard your turf.',
+                                'custom_system_prompt' => 'Collect turf name, sports, and hourly rates in caller language.',
+                                'targets' => [
+                                    ['name' => 'Sandeep Rathod', 'phone' => '9664588677', 'language' => 'Auto-Detect (All Indian Languages)', 'context' => 'Thane turf'],
+                                ],
+                            ]),
+                        ]]],
+                    ]],
+                ], 200)
+                ->push([
+                    'candidates' => [[
+                        'content' => ['parts' => [[
+                            'text' => json_encode([
+                                'executive_summary' => 'Successfully onboarded Dange Sports Turf with ₹1,000 weekday and ₹1,200 weekend rates.',
+                                'key_highlights' => ['Owner confirmed 2 Box Cricket courts', 'WhatsApp Onboarding Bot triggered'],
+                                'recommended_next_actions' => ['Approve turf photos once uploaded on WhatsApp'],
+                                'recipient_takeaways' => [
+                                    ['phone' => '9664588677', 'key_findings' => 'Confirmed ₹1,000/hr weekday, ₹1,200/hr weekend.'],
+                                ],
+                            ]),
+                        ]]],
+                    ]],
+                ], 200),
+            'https://turf.infoleena.com/*' => Http::response(['ok' => true, 'session_id' => 7], 200),
+            'https://crm.infoleena.com/*' => Http::response(['ok' => true], 200),
+        ]);
+
+        $this->seed();
+        $user = User::where('mobile', '9664588677')->firstOrFail();
+        $setting = AiSetting::current();
+        $planner = app(\App\Services\AiTaskPlannerService::class);
+
+        $task = $planner->createPlan(
+            taskPrompt: 'Call Sandeep Rathod (9664588677) to onboard his Box Cricket turf and hand over report.',
+            userId: $user->id
+        );
+        $this->assertSame('planned', $task->status);
+        $this->assertSame(1, $task->total_calls);
+
+        $task = $planner->executeTask($task);
+        $this->assertSame('executing', $task->status);
+
+        // Hardware bridge dequeues call with task's custom greeting
+        $hb = $this->withHeaders(['X-Bridge-Token' => $setting->bridge_token])
+            ->postJson('/api/bridge/heartbeat', ['modem_connected' => true]);
+
+        $hb->assertOk()
+            ->assertJsonPath('next_outbound_call.ai_task_id', $task->id)
+            ->assertJsonPath('next_outbound_call.agent.greeting_message', 'Namaste {name}! Calling from turf.infoleena.com to onboard your turf.');
+
+        $callId = $hb->json('next_outbound_call.id');
+
+        // Completing the call automatically generates the Executive Handover Report on the task!
+        $this->withHeaders(['X-Bridge-Token' => $setting->bridge_token])
+            ->postJson("/api/bridge/calls/{$callId}/event", [
+                'status' => 'completed',
+                'answered' => true,
+                'duration_seconds' => 55,
+                'outcome' => 'interested',
+                'summary' => 'Collected rates and sent WhatsApp invite.',
+                'extracted_data' => [
+                    'owner_name' => 'Sandeep Rathod',
+                    'turf_name' => 'Dange Sports Turf',
+                    'weekday_price' => '₹1000',
+                    'weekend_price' => '₹1200',
+                    'send_whatsapp_invite' => true,
+                ],
+                'turn' => [
+                    'role' => 'caller',
+                    'content' => 'Weekday 1000 aur weekend 1200 hai, WhatsApp bhej do.',
+                    'latency_ms' => 0,
+                ],
+            ])->assertOk();
+
+        $task->refresh();
+        $this->assertSame('completed', $task->status);
+        $this->assertNotEmpty($task->report_json);
+        $this->assertStringContainsString('Dange Sports Turf', $task->report_json['executive_summary']);
     }
 
     public function test_turf_infoleena_onboarding_marketing_and_inbound_resolution_workflows(): void

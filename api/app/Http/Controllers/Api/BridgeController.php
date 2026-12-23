@@ -7,6 +7,7 @@ use App\Models\AiSetting;
 use App\Models\CallLog;
 use App\Models\Contact;
 use App\Models\VoiceAgent;
+use App\Services\AiTaskPlannerService;
 use App\Services\TurfPlatformService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -49,7 +50,7 @@ class BridgeController extends Controller
 
         $nextCallPayload = null;
         if (! $request->input('active_call_id') && $setting->modem_connected) {
-            $queuedCall = CallLog::with(['agent', 'contact'])
+            $queuedCall = CallLog::with(['agent', 'contact', 'aiTask'])
                 ->where('direction', 'outbound')
                 ->where('status', 'queued')
                 ->where('should_hangup', false)
@@ -216,6 +217,14 @@ class BridgeController extends Controller
             }
         }
 
+        // If this call belongs to an autonomous AI Task, update progress & auto-generate Handover Report when finished!
+        if ($callLog->ai_task_id && in_array($callLog->status, ['completed', 'no_answer', 'failed'], true)) {
+            $task = $callLog->aiTask()->first();
+            if ($task) {
+                app(AiTaskPlannerService::class)->syncProgressAndMaybeGenerateReport($task);
+            }
+        }
+
         return response()->json([
             'ok' => true,
             'should_hangup' => (bool) $callLog->should_hangup,
@@ -252,8 +261,13 @@ class BridgeController extends Controller
             $liveBriefing !== '' ? "LIVE turf.infoleena.com CONTEXT:\n{$liveBriefing}" : null,
         ])));
 
+        $task = $call->relationLoaded('aiTask') ? $call->aiTask : $call->aiTask()->first();
+        $greeting = ($task && $task->custom_greeting) ? $task->custom_greeting : ($agent?->greeting_message ?? '');
+        $sysPrompt = ($task && $task->custom_system_prompt) ? $task->custom_system_prompt : ($agent?->system_prompt ?? '');
+
         return [
             'id' => $call->id,
+            'ai_task_id' => $call->ai_task_id,
             'workflow_type' => $call->workflow_type ?: ($agent?->workflow_type ?? 'general'),
             'phone_number' => $call->phone_number,
             'contact_name' => $call->contact_name,
@@ -262,13 +276,13 @@ class BridgeController extends Controller
             'agent' => $agent ? [
                 'id' => $agent->id,
                 'name' => $agent->name,
-                'workflow_type' => $agent->workflow_type ?? 'general',
+                'workflow_type' => $call->workflow_type ?: ($agent->workflow_type ?? 'general'),
                 'language' => $effectiveLanguage,
                 'base_language' => $agent->language,
                 'tts_engine' => $agent->tts_engine,
                 'voice_name' => $agent->voice_name,
-                'greeting_message' => $agent->greeting_message,
-                'system_prompt' => $agent->system_prompt,
+                'greeting_message' => $greeting,
+                'system_prompt' => $sysPrompt,
                 'listen_seconds' => $agent->listen_seconds,
                 'max_turns' => $agent->max_turns,
             ] : null,
