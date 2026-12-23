@@ -16,8 +16,13 @@ class AiSetting extends Model
         'bridge_token',
         'auto_answer_inbound',
         'default_agent_id',
+        'inbound_agent_id',
         'listen_seconds',
         'max_turns',
+        'turf_api_base_url',
+        'crm_intake_url',
+        'turf_webhook_key',
+        'auto_sync_turf_webhooks',
         'modem_connected',
         'modem_device_name',
         'modem_firmware',
@@ -39,6 +44,7 @@ class AiSetting extends Model
     {
         return [
             'auto_answer_inbound' => 'boolean',
+            'auto_sync_turf_webhooks' => 'boolean',
             'listen_seconds' => 'float',
             'max_turns' => 'integer',
             'modem_connected' => 'boolean',
@@ -54,6 +60,11 @@ class AiSetting extends Model
     public function defaultAgent(): BelongsTo
     {
         return $this->belongsTo(VoiceAgent::class, 'default_agent_id');
+    }
+
+    public function inboundAgent(): BelongsTo
+    {
+        return $this->belongsTo(VoiceAgent::class, 'inbound_agent_id');
     }
 
     public static function current(): self

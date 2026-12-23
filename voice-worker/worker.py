@@ -75,6 +75,7 @@ def run_voice_conversation(
     direction: str = "outbound",
 ):
     call_id = call_spec.get("id")
+    workflow_type = call_spec.get("workflow_type") or (call_spec.get("agent") or {}).get("workflow_type") or "general"
     phone = call_spec["phone_number"]
     contact_name = call_spec.get("contact_name") or ""
     context_notes = call_spec.get("context_notes") or ""
@@ -234,6 +235,7 @@ def run_voice_conversation(
                 history=history,
                 contact_name=contact_name,
                 context_notes=context_notes,
+                workflow_type=workflow_type,
                 is_last_turn=(turn_idx == max_turns),
             )
 
@@ -242,15 +244,20 @@ def run_voice_conversation(
             end_call = bool(ai_res.get("end_call"))
             final_outcome = ai_res.get("outcome") or final_outcome
             final_summary = ai_res.get("summary") or final_summary
+            extracted_data = ai_res.get("extracted_data") if isinstance(ai_res.get("extracted_data"), dict) else {}
             latency_ms = ai_res.get("latency_ms", 0)
 
             print(f"  Caller: {caller_text!r}", flush=True)
             print(f"  Agent ({latency_ms}ms): {agent_reply!r} [end={end_call}]", flush=True)
+            if extracted_data:
+                print(f"  Extracted ({workflow_type}): {extracted_data}", flush=True)
 
             if caller_text:
                 silence_count = 0
                 history.append({"role": "caller", "content": caller_text})
-                notify({"turn": {"role": "caller", "content": caller_text, "latency_ms": 0}})
+                notify({"turn": {"role": "caller", "content": caller_text, "latency_ms": 0}, "extracted_data": extracted_data})
+            elif extracted_data:
+                notify({"extracted_data": extracted_data})
 
             if agent_reply and modem.get_active_call_state() == 0 and not abort_requested:
                 reply_wav, reply_dur = tts.synthesize_8k_wav(agent_reply)

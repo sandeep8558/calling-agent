@@ -91,9 +91,17 @@ class VoiceAiService
             ->map(fn (array $m) => ($m['role'] === 'agent' ? 'Agent' : 'Caller').': '.$m['content'])
             ->implode("\n");
 
+        $workflow = $agent->workflow_type ?: 'general';
+        $extractionSchema = match ($workflow) {
+            'onboarding' => '"extracted_data": object with keys {"owner_name", "turf_name", "city", "sports", "surface_type", "operating_hours", "weekday_price", "weekend_price", "send_whatsapp_invite" (boolean — true when owner is ready to receive WhatsApp onboarding bot)} (leave unknown fields empty string "")',
+            'marketing' => '"extracted_data": object with keys {"owner_name", "turf_name", "city", "court_count", "current_booking_method", "callback_time", "send_whatsapp_invite" (boolean — true if owner wants WhatsApp trial link/details)}',
+            'resolution' => '"extracted_data": object with keys {"caller_type" ("player" or "turf_owner"), "issue_category" ("booking", "payment_refund", "cancellation", "payout_wallet", "slot_lock", "onboarding_help", "other"), "booking_reference", "resolution_provided", "needs_escalation" (boolean), "send_whatsapp_invite" (boolean)}',
+            default => '"extracted_data": object with any structured details mentioned by the caller',
+        };
+
         $instruction = <<<PROMPT
-You are a real-time AI Phone Calling Agent in India conducting a live voice conversation.
-Agent Name: {$agent->name}
+You are a real-time AI Phone Calling Agent in India conducting a live voice conversation for turf.infoleena.com.
+Agent Name: {$agent->name} (Workflow: {$workflow})
 Agent Instructions:
 {$agent->system_prompt}
 
@@ -106,10 +114,11 @@ Conversation So Far:
 Respond strictly in JSON with these keys:
 - "caller_transcript": Exact words the caller said in their language (if text input was given, echo it cleanly; if audio was given, transcribe it accurately).
 - "agent_reply": Your next spoken reply in the appropriate Indian language (1 to 2 natural, warm, concise sentences suitable for speaking aloud on a phone call; no markdown, no bullets, no emojis).
-- "detected_language": Name of the language the caller spoke (e.g., "Hindi", "Marathi", "Tamil", "Hinglish", "English").
+- "detected_language": Name of the language the caller spoke.
 - "end_call": boolean (true if the user says goodbye or the task is complete).
 - "outcome": one of "ongoing", "interested", "completed", "callback_requested", "not_interested".
 - "summary": 1-sentence English call summary so far.
+- {$extractionSchema}
 PROMPT;
 
         $parts = [['text' => $instruction]];
@@ -176,6 +185,7 @@ PROMPT;
             'end_call' => (bool) ($parsed['end_call'] ?? false),
             'outcome' => (string) ($parsed['outcome'] ?? 'ongoing'),
             'summary' => (string) ($parsed['summary'] ?? ''),
+            'extracted_data' => is_array($parsed['extracted_data'] ?? null) ? $parsed['extracted_data'] : [],
             'latency_ms' => $latencyMs,
             'audio_data_uri' => $audioDataUri,
         ];

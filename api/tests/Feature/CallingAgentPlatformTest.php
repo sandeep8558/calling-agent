@@ -7,6 +7,7 @@ use App\Models\CallLog;
 use App\Models\User;
 use App\Models\VoiceAgent;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 class CallingAgentPlatformTest extends TestCase
@@ -86,9 +87,55 @@ class CallingAgentPlatformTest extends TestCase
         $this->seed();
         $user = User::firstOrFail();
 
-        foreach (['/dashboard', '/agents', '/contacts', '/calls', '/studio', '/settings', '/git-info'] as $uri) {
+        foreach (['/dashboard', '/turf-workflows', '/agents', '/contacts', '/calls', '/studio', '/settings', '/git-info'] as $uri) {
             $this->actingAs($user)->get($uri)->assertOk();
         }
+    }
+
+    public function test_turf_infoleena_onboarding_marketing_and_inbound_resolution_workflows(): void
+    {
+        Http::fake([
+            'https://turf.infoleena.com/*' => Http::response(['ok' => true, 'has_session' => true, 'status' => 'active', 'step' => 'pricing'], 200),
+            'https://crm.infoleena.com/*' => Http::response(['ok' => true], 200),
+        ]);
+
+        $this->seed();
+        $setting = AiSetting::current();
+
+        $this->assertDatabaseHas('voice_agents', ['workflow_type' => 'onboarding']);
+        $this->assertDatabaseHas('voice_agents', ['workflow_type' => 'marketing']);
+        $this->assertDatabaseHas('voice_agents', ['workflow_type' => 'resolution']);
+
+        // Inbound call routes automatically to Inbound Resolution Desk agent
+        $inbound = $this->withHeaders(['X-Bridge-Token' => $setting->bridge_token])
+            ->postJson('/api/bridge/calls/inbound', [
+                'phone_number' => '9876543210',
+            ]);
+
+        $inbound->assertOk()
+            ->assertJsonPath('call.workflow_type', 'resolution');
+
+        $callId = $inbound->json('call.id');
+
+        // Turn extraction merges structured resolution ticket data and flags escalation
+        $this->withHeaders(['X-Bridge-Token' => $setting->bridge_token])
+            ->postJson("/api/bridge/calls/{$callId}/event", [
+                'status' => 'completed',
+                'duration_seconds' => 42,
+                'outcome' => 'completed',
+                'summary' => 'Player payment deducted without booking ID; escalated for UTR check.',
+                'extracted_data' => [
+                    'caller_type' => 'player',
+                    'issue_category' => 'payment_refund',
+                    'booking_reference' => 'UTR998877',
+                    'needs_escalation' => true,
+                ],
+            ])->assertOk();
+
+        $call = CallLog::findOrFail($callId);
+        $this->assertTrue($call->escalation_required);
+        $this->assertSame('payment_refund', $call->extracted_data['issue_category']);
+        $this->assertTrue($call->crm_synced);
     }
 
     public function test_pan_india_languages_catalog_and_per_call_language_override(): void

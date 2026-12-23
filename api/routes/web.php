@@ -8,12 +8,14 @@ use App\Livewire\CallLogsManager;
 use App\Livewire\CommandCenter;
 use App\Livewire\ContactsManager;
 use App\Livewire\SettingsManager;
+use App\Livewire\TurfWorkflowsHub;
 use Illuminate\Support\Facades\Route;
 
 Route::view('/', 'welcome');
 
 Route::middleware(['auth'])->group(function () {
     Route::get('/dashboard', CommandCenter::class)->name('dashboard');
+    Route::get('/turf-workflows', TurfWorkflowsHub::class)->name('turf.workflows');
     Route::get('/agents', AgentsManager::class)->name('agents');
     Route::get('/contacts', ContactsManager::class)->name('contacts');
     Route::get('/calls', CallLogsManager::class)->name('calls');

@@ -30,11 +30,20 @@
                 </div>
 
                 <form wire:submit="save" class="space-y-5">
-                    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div class="grid grid-cols-1 md:grid-cols-4 gap-4">
                         <div>
                             <x-input-label for="agent_name" value="Agent Name" />
-                            <x-text-input wire:model="name" id="agent_name" type="text" class="mt-1.5 block w-full" placeholder="Aarav — Turf Concierge" required />
+                            <x-text-input wire:model="name" id="agent_name" type="text" class="mt-1.5 block w-full" placeholder="Aarav — Turf Onboarding" required />
                             <x-input-error :messages="$errors->get('name')" class="mt-1" />
+                        </div>
+                        <div>
+                            <x-input-label for="workflow_type" value="turf.infoleena.com Workflow" />
+                            <select wire:model="workflow_type" id="workflow_type" class="mt-1.5 block w-full rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-900/80 dark:text-slate-100 text-sm">
+                                <option value="onboarding">Turf Onboarding Process</option>
+                                <option value="marketing">Outbound Marketing</option>
+                                <option value="resolution">Inbound Resolution Desk</option>
+                                <option value="general">General Custom Agent</option>
+                            </select>
                         </div>
                         <div>
                             <x-input-label for="role_title" value="Role / Department" />
@@ -103,14 +112,18 @@
                     </div>
 
                     <div class="flex flex-wrap items-center justify-between gap-4 pt-2">
-                        <div class="flex items-center gap-6">
+                        <div class="flex flex-wrap items-center gap-6">
                             <label class="inline-flex items-center gap-2 text-sm cursor-pointer">
                                 <input wire:model="is_active" type="checkbox" class="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500">
                                 <span>Agent Active</span>
                             </label>
                             <label class="inline-flex items-center gap-2 text-sm cursor-pointer">
                                 <input wire:model="is_default" type="checkbox" class="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500">
-                                <span>Set as Default Inbound/Outbound Agent</span>
+                                <span>Default Outbound Agent</span>
+                            </label>
+                            <label class="inline-flex items-center gap-2 text-sm cursor-pointer">
+                                <input wire:model="auto_send_whatsapp_invite" type="checkbox" class="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500">
+                                <span>Auto-Send turf.infoleena.com WhatsApp Bot Invite</span>
                             </label>
                         </div>
 
@@ -138,6 +151,7 @@
                         </div>
 
                         <div class="mt-4 flex flex-wrap gap-2 text-xs">
+                            <span class="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-semibold">{{ $agent->workflowBadgeLabel() }}</span>
                             <span class="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium">{{ $agent->language }}</span>
                             <span class="px-2.5 py-1 rounded-lg bg-violet-50 dark:bg-violet-950/60 text-violet-700 dark:text-violet-300 font-medium">Voice: {{ $agent->voice_name }}</span>
                             <span class="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">{{ $agent->call_logs_count }} calls</span>

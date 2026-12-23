@@ -62,6 +62,7 @@ class CommandCenter extends Component
             'contact_id' => $contact?->id,
             'initiated_by' => Auth::id(),
             'direction' => 'outbound',
+            'workflow_type' => $agent?->workflow_type ?? 'general',
             'phone_number' => trim($this->phone_number),
             'contact_name' => trim($this->contact_name) ?: $contact?->name,
             'language' => trim($this->call_language) ?: ($contact?->preferred_language ?: $agent?->language),

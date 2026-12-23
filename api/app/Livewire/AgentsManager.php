@@ -16,6 +16,7 @@ class AgentsManager extends Component
 
     public string $name = '';
     public string $role_title = '';
+    public string $workflow_type = 'general';
     public string $language = 'English / Hinglish';
     public string $tts_engine = 'gemini_tts';
     public string $voice_name = 'Aoede';
@@ -25,10 +26,12 @@ class AgentsManager extends Component
     public int $max_turns = 8;
     public bool $is_active = true;
     public bool $is_default = false;
+    public bool $auto_send_whatsapp_invite = false;
 
     public function createNew(): void
     {
         $this->reset(['editingId', 'name', 'role_title']);
+        $this->workflow_type = 'general';
         $this->language = 'English / Hinglish';
         $this->tts_engine = 'gemini_tts';
         $this->voice_name = 'Aoede';
@@ -38,6 +41,7 @@ class AgentsManager extends Component
         $this->max_turns = 8;
         $this->is_active = true;
         $this->is_default = false;
+        $this->auto_send_whatsapp_invite = false;
         $this->showEditor = true;
     }
 
@@ -47,6 +51,7 @@ class AgentsManager extends Component
         $this->editingId = $agent->id;
         $this->name = $agent->name;
         $this->role_title = (string) $agent->role_title;
+        $this->workflow_type = $agent->workflow_type ?: 'general';
         $this->language = $agent->language;
         $this->tts_engine = $agent->tts_engine;
         $this->voice_name = $agent->voice_name;
@@ -56,6 +61,7 @@ class AgentsManager extends Component
         $this->max_turns = (int) $agent->max_turns;
         $this->is_active = (bool) $agent->is_active;
         $this->is_default = (bool) $agent->is_default;
+        $this->auto_send_whatsapp_invite = (bool) $agent->auto_send_whatsapp_invite;
         $this->showEditor = true;
     }
 
@@ -64,6 +70,7 @@ class AgentsManager extends Component
         $validated = $this->validate([
             'name' => ['required', 'string', 'max:150'],
             'role_title' => ['nullable', 'string', 'max:150'],
+            'workflow_type' => ['required', 'in:onboarding,marketing,resolution,general'],
             'language' => ['required', 'string', 'max:80'],
             'tts_engine' => ['required', 'in:gemini_tts,macos_say'],
             'voice_name' => ['required', 'string', 'max:50'],
@@ -73,6 +80,7 @@ class AgentsManager extends Component
             'max_turns' => ['required', 'integer', 'min:1', 'max:25'],
             'is_active' => ['boolean'],
             'is_default' => ['boolean'],
+            'auto_send_whatsapp_invite' => ['boolean'],
         ]);
 
         if ($this->is_default) {

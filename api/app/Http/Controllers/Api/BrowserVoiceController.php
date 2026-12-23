@@ -34,6 +34,7 @@ class BrowserVoiceController extends Controller
             'voice_agent_id' => $agent->id,
             'initiated_by' => $request->user()?->id,
             'direction' => 'web_test',
+            'workflow_type' => $agent->workflow_type ?: 'general',
             'phone_number' => 'Browser Mic',
             'contact_name' => $contactName,
             'language' => $chosenLanguage,
@@ -106,11 +107,19 @@ class BrowserVoiceController extends Controller
             ]);
         }
 
+        $mergedExtracted = array_merge(
+            is_array($callLog->extracted_data) ? $callLog->extracted_data : [],
+            array_filter($res['extracted_data'] ?? [], fn ($v) => $v !== null && $v !== '')
+        );
+        $needsEscalation = ! empty($mergedExtracted['needs_escalation']) || $callLog->escalation_required;
+
         if ($res['end_call']) {
             $callLog->update([
                 'status' => 'completed',
                 'outcome' => $res['outcome'] !== 'ongoing' ? $res['outcome'] : 'completed',
                 'summary' => $res['summary'] ?: 'Browser test conversation completed.',
+                'extracted_data' => $mergedExtracted,
+                'escalation_required' => $needsEscalation,
                 'duration_seconds' => $callLog->answered_at ? (int) $callLog->answered_at->diffInSeconds(now()) : 0,
                 'ended_at' => now(),
             ]);
@@ -118,6 +127,8 @@ class BrowserVoiceController extends Controller
             $callLog->update([
                 'outcome' => $res['outcome'],
                 'summary' => $res['summary'] ?: $callLog->summary,
+                'extracted_data' => $mergedExtracted,
+                'escalation_required' => $needsEscalation,
             ]);
         }
 

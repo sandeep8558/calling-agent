@@ -56,15 +56,26 @@
                         </div>
                     </div>
 
-                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
-                            <x-input-label for="default_agent_id" value="Inbound Call Default Agent" />
+                            <x-input-label for="default_agent_id" value="Default Outbound Agent (Marketing / Onboarding)" />
                             <select wire:model="default_agent_id" id="default_agent_id" class="mt-1.5 block w-full rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-900 text-sm">
                                 @foreach ($agents as $ag)
                                     <option value="{{ $ag->id }}">{{ $ag->name }}</option>
                                 @endforeach
                             </select>
                         </div>
+                        <div>
+                            <x-input-label for="inbound_agent_id" value="Inbound Helpline Agent (Resolution Desk)" />
+                            <select wire:model="inbound_agent_id" id="inbound_agent_id" class="mt-1.5 block w-full rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-900 text-sm">
+                                @foreach ($agents as $ag)
+                                    <option value="{{ $ag->id }}">{{ $ag->name }}</option>
+                                @endforeach
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                             <x-input-label for="listen_seconds" value="Default Listen Window (sec)" />
                             <x-text-input wire:model="listen_seconds" id="listen_seconds" type="number" step="0.2" min="2.5" max="12" class="mt-1.5 block w-full" />
@@ -73,6 +84,28 @@
                             <x-input-label for="max_turns" value="Default Max Turns" />
                             <x-text-input wire:model="max_turns" id="max_turns" type="number" min="1" max="25" class="mt-1.5 block w-full" />
                         </div>
+                    </div>
+
+                    <div class="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-4">
+                        <h3 class="text-sm font-bold text-slate-900 dark:text-white">turf.infoleena.com & CRM Webhook Integration</h3>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div>
+                                <x-input-label for="turf_api_base_url" value="Turf Platform Base URL" />
+                                <x-text-input wire:model="turf_api_base_url" id="turf_api_base_url" type="url" class="mt-1 block w-full font-mono text-xs" />
+                            </div>
+                            <div>
+                                <x-input-label for="crm_intake_url" value="CRM Lead Intake Webhook URL" />
+                                <x-text-input wire:model="crm_intake_url" id="crm_intake_url" type="url" class="mt-1 block w-full font-mono text-xs" />
+                            </div>
+                        </div>
+                        <div>
+                            <x-input-label for="turf_webhook_key" value="Shared Bridge Key (X-CRM-Webhook-Key)" />
+                            <x-text-input wire:model="turf_webhook_key" id="turf_webhook_key" type="password" class="mt-1 block w-full font-mono text-xs" />
+                        </div>
+                        <label class="inline-flex items-center gap-2.5 cursor-pointer text-sm font-medium">
+                            <input wire:model="auto_sync_turf_webhooks" type="checkbox" class="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500">
+                            <span>Automatically trigger turf.infoleena.com WhatsApp Onboarding Bot & CRM Lead Sync after calls</span>
+                        </label>
                     </div>
 
                     <div class="pt-1">

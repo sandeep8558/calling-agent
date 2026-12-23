@@ -69,6 +69,7 @@ class GeminiVoiceBrain:
         history: List[Dict[str, str]],
         contact_name: Optional[str] = None,
         context_notes: Optional[str] = None,
+        workflow_type: str = "general",
         is_last_turn: bool = False,
     ) -> Dict:
         if not self.api_key:
@@ -107,7 +108,28 @@ class GeminiVoiceBrain:
             else ""
         )
 
-        instruction = f"""You are a real-time AI Phone Calling Agent in India on a live voice call.
+        if workflow_type == "onboarding":
+            extract_spec = (
+                '- "extracted_data": JSON object extracting any mentioned fields among '
+                '{"owner_name", "turf_name", "city", "sports", "surface_type", "operating_hours", '
+                '"weekday_price", "weekend_price", "send_whatsapp_invite" (boolean — true when ready for WhatsApp bot)}.'
+            )
+        elif workflow_type == "marketing":
+            extract_spec = (
+                '- "extracted_data": JSON object extracting any mentioned fields among '
+                '{"owner_name", "turf_name", "city", "court_count", "current_booking_method", '
+                '"callback_time", "send_whatsapp_invite" (boolean — true if owner wants WhatsApp trial link)}.'
+            )
+        elif workflow_type == "resolution":
+            extract_spec = (
+                '- "extracted_data": JSON object extracting {"caller_type" ("player" or "turf_owner"), '
+                '"issue_category" ("booking", "payment_refund", "cancellation", "payout_wallet", "slot_lock", "onboarding_help", "other"), '
+                '"booking_reference", "resolution_provided", "needs_escalation" (boolean), "send_whatsapp_invite" (boolean)}.'
+            )
+        else:
+            extract_spec = '- "extracted_data": JSON object with any structured details mentioned by the caller.'
+
+        instruction = f"""You are a real-time AI Phone Calling Agent in India on a live voice call for turf.infoleena.com (Workflow: {workflow_type}).
 Agent System Instructions:
 {system_prompt}
 
@@ -125,6 +147,7 @@ Listen carefully to the attached audio recording from the caller and respond str
 - "end_call": boolean (true ONLY if the caller says goodbye/hangs up, the goal of the call is fully completed, or this is the final turn).
 - "outcome": one of "ongoing", "interested", "completed", "callback_requested", "not_interested", "unanswered".
 - "summary": 1-2 sentence English summary of the call outcome so far.
+{extract_spec}
 """
 
         b64_wav = base64.b64encode(wav_bytes).decode("ascii")

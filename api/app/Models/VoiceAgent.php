@@ -10,6 +10,7 @@ class VoiceAgent extends Model
     protected $fillable = [
         'name',
         'role_title',
+        'workflow_type',
         'language',
         'tts_engine',
         'voice_name',
@@ -19,6 +20,7 @@ class VoiceAgent extends Model
         'max_turns',
         'is_active',
         'is_default',
+        'auto_send_whatsapp_invite',
     ];
 
     protected function casts(): array
@@ -28,11 +30,22 @@ class VoiceAgent extends Model
             'max_turns' => 'integer',
             'is_active' => 'boolean',
             'is_default' => 'boolean',
+            'auto_send_whatsapp_invite' => 'boolean',
         ];
     }
 
     public function callLogs(): HasMany
     {
         return $this->hasMany(CallLog::class);
+    }
+
+    public function workflowBadgeLabel(): string
+    {
+        return match ($this->workflow_type) {
+            'onboarding' => 'Turf Onboarding',
+            'marketing' => 'Outbound Marketing',
+            'resolution' => 'Inbound Resolution',
+            default => 'General Voice AI',
+        };
     }
 }

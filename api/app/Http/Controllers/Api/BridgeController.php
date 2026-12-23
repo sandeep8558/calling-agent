@@ -7,6 +7,7 @@ use App\Models\AiSetting;
 use App\Models\CallLog;
 use App\Models\Contact;
 use App\Models\VoiceAgent;
+use App\Services\TurfPlatformService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -24,7 +25,7 @@ class BridgeController extends Controller
         return $setting;
     }
 
-    public function heartbeat(Request $request): JsonResponse
+    public function heartbeat(Request $request, TurfPlatformService $turfPlatform): JsonResponse
     {
         $setting = $this->authorizeBridge($request);
 
@@ -63,10 +64,12 @@ class BridgeController extends Controller
                 $queuedCall->update([
                     'status' => 'dialing',
                     'voice_agent_id' => $agent?->id,
+                    'workflow_type' => $queuedCall->workflow_type ?: ($agent?->workflow_type ?? 'general'),
                     'started_at' => now(),
                 ]);
 
-                $nextCallPayload = $this->formatCallSpec($queuedCall, $agent);
+                $liveBriefing = $turfPlatform->buildLiveCallerBriefing($queuedCall->phone_number);
+                $nextCallPayload = $this->formatCallSpec($queuedCall, $agent, $liveBriefing);
             }
         }
 
@@ -85,7 +88,7 @@ class BridgeController extends Controller
         ]);
     }
 
-    public function registerInbound(Request $request): JsonResponse
+    public function registerInbound(Request $request, TurfPlatformService $turfPlatform): JsonResponse
     {
         $setting = $this->authorizeBridge($request);
         $rawPhone = trim((string) $request->input('phone_number', 'Unknown'));
@@ -96,14 +99,17 @@ class BridgeController extends Controller
             ? Contact::query()->where('phone', 'like', "%{$shortDigits}")->first()
             : null;
 
-        $agent = $setting->defaultAgent
-            ?? VoiceAgent::query()->where('is_default', true)->first()
+        // Route inbound calls directly to Inbound Resolution Desk agent!
+        $agent = $setting->inboundAgent
+            ?? VoiceAgent::query()->where('workflow_type', 'resolution')->where('is_active', true)->first()
+            ?? $setting->defaultAgent
             ?? VoiceAgent::query()->where('is_active', true)->first();
 
         $call = CallLog::query()->create([
             'voice_agent_id' => $agent?->id,
             'contact_id' => $contact?->id,
             'direction' => 'inbound',
+            'workflow_type' => $agent?->workflow_type ?? 'resolution',
             'phone_number' => $rawPhone,
             'contact_name' => $contact?->name,
             'language' => $contact?->preferred_language ?: $agent?->language,
@@ -118,15 +124,17 @@ class BridgeController extends Controller
             $contact->update(['last_called_at' => now()]);
         }
 
+        $liveBriefing = $turfPlatform->buildLiveCallerBriefing($rawPhone);
+
         return response()->json([
             'ok' => true,
-            'call' => $this->formatCallSpec($call, $agent),
+            'call' => $this->formatCallSpec($call, $agent, $liveBriefing),
         ]);
     }
 
-    public function callEvent(Request $request, CallLog $callLog): JsonResponse
+    public function callEvent(Request $request, CallLog $callLog, TurfPlatformService $turfPlatform): JsonResponse
     {
-        $this->authorizeBridge($request);
+        $setting = $this->authorizeBridge($request);
 
         $updates = [];
         if ($request->filled('status')) {
@@ -153,6 +161,19 @@ class BridgeController extends Controller
             $updates['summary'] = (string) $request->input('summary');
         }
 
+        if (is_array($incomingExtracted = $request->input('extracted_data')) && ! empty($incomingExtracted)) {
+            $existing = is_array($callLog->extracted_data) ? $callLog->extracted_data : [];
+            $merged = array_merge($existing, array_filter($incomingExtracted, fn ($v) => $v !== null && $v !== ''));
+            $updates['extracted_data'] = $merged;
+
+            if (! empty($merged['needs_escalation'])) {
+                $updates['escalation_required'] = true;
+            }
+            if (! empty($merged['owner_name']) && empty($callLog->contact_name)) {
+                $updates['contact_name'] = (string) $merged['owner_name'];
+            }
+        }
+
         if (! empty($updates)) {
             $callLog->update($updates);
         }
@@ -165,6 +186,8 @@ class BridgeController extends Controller
             ]);
         }
 
+        $callLog->refresh();
+
         if ($callLog->contact && in_array($callLog->outcome, ['interested', 'completed'], true)) {
             $callLog->contact->update([
                 'status' => $callLog->outcome === 'interested' ? 'interested' : 'contacted',
@@ -172,9 +195,26 @@ class BridgeController extends Controller
             ]);
         }
 
+        // Post-call automatic turf.infoleena.com WhatsApp Bot & crm.infoleena.com Lead Sync
+        if ($callLog->status === 'completed' && $setting->auto_sync_turf_webhooks && $callLog->answered_at) {
+            $extracted = is_array($callLog->extracted_data) ? $callLog->extracted_data : [];
+            $agent = $callLog->agent;
+
+            $wantsInvite = ! empty($extracted['send_whatsapp_invite'])
+                || ($agent?->auto_send_whatsapp_invite && in_array($callLog->outcome, ['interested', 'completed'], true) && $callLog->workflow_type === 'onboarding');
+
+            if ($wantsInvite && ! $callLog->whatsapp_invite_sent) {
+                $turfPlatform->sendWhatsAppOnboardingInvite($callLog);
+            }
+
+            if (! $callLog->crm_synced && (! empty($extracted) || in_array($callLog->workflow_type, ['onboarding', 'marketing', 'resolution'], true))) {
+                $turfPlatform->syncCallToCrm($callLog);
+            }
+        }
+
         return response()->json([
             'ok' => true,
-            'should_hangup' => (bool) $callLog->fresh()->should_hangup,
+            'should_hangup' => (bool) $callLog->should_hangup,
         ]);
     }
 
@@ -200,19 +240,25 @@ class BridgeController extends Controller
         ]);
     }
 
-    protected function formatCallSpec(CallLog $call, ?VoiceAgent $agent): array
+    protected function formatCallSpec(CallLog $call, ?VoiceAgent $agent, string $liveBriefing = ''): array
     {
         $effectiveLanguage = $call->language ?: ($agent?->language ?? 'Auto-Detect (All Indian Languages)');
+        $combinedContext = trim(implode("\n\n", array_filter([
+            $call->context_notes,
+            $liveBriefing !== '' ? "LIVE turf.infoleena.com CONTEXT:\n{$liveBriefing}" : null,
+        ])));
 
         return [
             'id' => $call->id,
+            'workflow_type' => $call->workflow_type ?: ($agent?->workflow_type ?? 'general'),
             'phone_number' => $call->phone_number,
             'contact_name' => $call->contact_name,
             'language' => $effectiveLanguage,
-            'context_notes' => $call->context_notes,
+            'context_notes' => $combinedContext,
             'agent' => $agent ? [
                 'id' => $agent->id,
                 'name' => $agent->name,
+                'workflow_type' => $agent->workflow_type ?? 'general',
                 'language' => $effectiveLanguage,
                 'base_language' => $agent->language,
                 'tts_engine' => $agent->tts_engine,
