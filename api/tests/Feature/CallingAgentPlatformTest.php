@@ -87,7 +87,7 @@ class CallingAgentPlatformTest extends TestCase
         $this->seed();
         $user = User::firstOrFail();
 
-        foreach (['/dashboard', '/tasks', '/turf-workflows', '/agents', '/contacts', '/leads', '/clients', '/calls', '/studio', '/settings', '/git-info'] as $uri) {
+        foreach (['/dashboard', '/tasks', '/turf-workflows', '/agents', '/contacts', '/clients', '/calls', '/studio', '/settings', '/git-info'] as $uri) {
             $this->actingAs($user)->get($uri)->assertOk();
         }
     }
@@ -351,7 +351,7 @@ class CallingAgentPlatformTest extends TestCase
         $hb->assertOk()->assertJsonPath('next_outbound_call.language', 'Marathi (मराठी)');
     }
 
-    public function test_separate_contacts_leads_and_zero_storage_live_crm_clients_lifecycle(): void
+    public function test_separate_contacts_and_zero_storage_live_crm_clients_lifecycle(): void
     {
         Http::fake([
             'https://crm.infoleena.com/api/clients/check-duplicate' => Http::response([
@@ -390,7 +390,7 @@ class CallingAgentPlatformTest extends TestCase
                 'candidates' => [[
                     'content' => ['parts' => [[
                         'text' => json_encode([
-                            'title' => 'Follow up on Sales Leads and Live CRM Clients',
+                            'title' => 'Follow up on Live CRM Clients',
                             'workflow_type' => 'marketing',
                             'targets' => [],
                         ]),
@@ -401,6 +401,7 @@ class CallingAgentPlatformTest extends TestCase
 
         $this->seed();
         $this->assertFalse(\Illuminate\Support\Facades\Schema::hasTable('crm_clients'));
+        $this->assertFalse(\Illuminate\Support\Facades\Schema::hasTable('leads'));
 
         $user = User::where('mobile', '9664588677')->firstOrFail();
         $setting = AiSetting::current();
@@ -409,7 +410,7 @@ class CallingAgentPlatformTest extends TestCase
             'crm_api_token' => 'crm_live_tok',
         ]);
 
-        // 1. Create a Contact, promote to Lead, then convert Lead -> remote crm.infoleena.com Client (zero local client storage!)
+        // 1. Create a Contact in Google/Phonebook directory and push directly to crm.infoleena.com (zero local duplication!)
         $contact = \App\Models\Contact::create([
             'name' => 'Ajay Kulkarni',
             'phone' => '9833001122',
@@ -420,22 +421,11 @@ class CallingAgentPlatformTest extends TestCase
 
         \Livewire\Livewire::actingAs($user)
             ->test(\App\Livewire\ContactsManager::class)
-            ->call('promoteToLead', $contact->id);
+            ->call('promoteToClient', $contact->id);
 
-        $lead = \App\Models\Lead::where('phone', '9833001122')->firstOrFail();
-        $this->assertSame($contact->id, $lead->contact_id);
-        $this->assertSame('new', $lead->stage);
-
-        \Livewire\Livewire::actingAs($user)
-            ->test(\App\Livewire\LeadsManager::class)
-            ->call('convertLeadToClient', $lead->id);
-
-        $lead->refresh();
-        $this->assertSame('converted', $lead->stage);
-        $this->assertSame(26, $lead->converted_client_id);
         $this->assertSame(26, $contact->fresh()->crm_client_id);
 
-        // 2. Post-call sync from BridgeController creates/updates Lead on marketing call
+        // 2. Post-call sync from BridgeController pushes new outbound marketing prospect straight to crm.infoleena.com
         $marketingAgent = VoiceAgent::where('workflow_type', 'marketing')->firstOrFail();
         $mktCall = CallLog::create([
             'voice_agent_id' => $marketingAgent->id,
@@ -460,29 +450,19 @@ class CallingAgentPlatformTest extends TestCase
                 ],
             ])->assertOk();
 
-        $this->assertDatabaseHas('leads', [
-            'phone' => '9811223344',
-            'business_name' => 'Nerul Kickoff Turf',
-            'stage' => 'interested',
-        ]);
+        $this->assertTrue($mktCall->fresh()->crm_synced);
+        $this->assertSame(26, $mktCall->fresh()->crm_client_id);
 
-        // 3. AI Task Planner targets local Sales Leads and LIVE crm.infoleena.com Clients directly
-        $newLead = \App\Models\Lead::where('phone', '9811223344')->firstOrFail();
+        // 3. AI Task Planner targets Contacts and LIVE crm.infoleena.com Clients directly
         $planner = app(\App\Services\AiTaskPlannerService::class);
         $task = $planner->createPlan(
-            taskPrompt: 'Call selected leads and live CRM clients.',
+            taskPrompt: 'Call selected live CRM clients.',
             userId: $user->id,
-            selectedLeadIds: [$newLead->id],
             selectedClientIds: [26]
         );
-        $this->assertSame(2, $task->total_calls);
+        $this->assertSame(1, $task->total_calls);
 
         $executed = $planner->executeTask($task);
-        $this->assertDatabaseHas('call_logs', [
-            'ai_task_id' => $executed->id,
-            'lead_id' => $newLead->id,
-            'phone_number' => '9811223344',
-        ]);
         $this->assertDatabaseHas('call_logs', [
             'ai_task_id' => $executed->id,
             'crm_client_id' => 26,

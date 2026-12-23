@@ -4,7 +4,6 @@ namespace App\Livewire;
 
 use App\Models\CallLog;
 use App\Models\Contact;
-use App\Models\Lead;
 use App\Models\VoiceAgent;
 use App\Services\InfoleenaCrmService;
 use App\Services\TurfPlatformService;
@@ -141,23 +140,23 @@ class TurfWorkflowsHub extends Component
                 ]
             );
 
-            $lead = Lead::query()->updateOrCreate(
-                ['phone' => $contact->phone],
-                [
-                    'contact_id' => $contact->id,
-                    'name' => $contact->name,
-                    'business_name' => $cNotes ?: null,
-                    'source' => 'Turf Marketing Hub',
-                    'preferred_language' => $this->campaign_language,
-                    'stage' => 'new',
-                    'notes' => $contact->context_notes,
-                ]
-            );
+            $remoteClientId = app(InfoleenaCrmService::class)->upsertClientInCrm([
+                'name' => $contact->name,
+                'company' => $cNotes ?: null,
+                'mobile' => $contact->phone,
+                'source' => 'CallingAgent Marketing Hub',
+                'category' => 'Turf Booking',
+                'notes' => $contact->context_notes,
+            ]);
+
+            if ($remoteClientId) {
+                $contact->update(['crm_client_id' => $remoteClientId]);
+            }
 
             CallLog::query()->create([
                 'voice_agent_id' => $agent->id,
                 'contact_id' => $contact->id,
-                'lead_id' => $lead->id,
+                'crm_client_id' => $remoteClientId,
                 'initiated_by' => Auth::id(),
                 'direction' => 'outbound',
                 'workflow_type' => 'marketing',

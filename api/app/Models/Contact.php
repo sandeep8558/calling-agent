@@ -5,7 +5,6 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
-use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class Contact extends Model
 {
@@ -35,11 +34,6 @@ class Contact extends Model
     public function googleAccount(): BelongsTo
     {
         return $this->belongsTo(GoogleAccount::class);
-    }
-
-    public function lead(): HasOne
-    {
-        return $this->hasOne(Lead::class);
     }
 
     public function callLogs(): HasMany

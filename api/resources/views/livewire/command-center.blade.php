@@ -157,14 +157,13 @@
             </div>
 
             <div class="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm">
-                <div class="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">CRM Directory</div>
+                <div class="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Contacts & Live CRM</div>
                 <div class="mt-2 flex items-baseline gap-3">
-                    <div class="text-2xl font-extrabold text-slate-900 dark:text-white">{{ $stats['total_contacts'] }} <span class="text-xs font-medium text-slate-500">Contacts</span></div>
+                    <div class="text-2xl font-extrabold text-slate-900 dark:text-white">{{ $stats['total_clients'] ?? 0 }} <span class="text-xs font-medium text-slate-500">CRM Clients</span></div>
                 </div>
                 <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-semibold">
-                    <a href="{{ route('contacts') }}" wire:navigate class="text-slate-600 dark:text-slate-300 hover:underline">Contacts</a>
-                    <a href="{{ route('leads') }}" wire:navigate class="text-amber-600 dark:text-amber-400 hover:underline">{{ $stats['total_leads'] ?? 0 }} Leads</a>
-                    <a href="{{ route('clients') }}" wire:navigate class="text-indigo-600 dark:text-indigo-400 hover:underline">{{ $stats['total_clients'] ?? 0 }} Clients</a>
+                    <a href="{{ route('clients') }}" wire:navigate class="text-indigo-600 dark:text-indigo-400 hover:underline">Open Live CRM →</a>
+                    <a href="{{ route('contacts') }}" wire:navigate class="text-slate-600 dark:text-slate-300 hover:underline">{{ $stats['total_contacts'] }} Contacts</a>
                 </div>
             </div>
         </div>

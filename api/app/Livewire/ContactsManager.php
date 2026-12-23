@@ -6,7 +6,6 @@ use App\Models\AiSetting;
 use App\Models\CallLog;
 use App\Models\Contact;
 use App\Models\GoogleAccount;
-use App\Models\Lead;
 use App\Models\VoiceAgent;
 use App\Services\GoogleContactsService;
 use App\Services\InfoleenaCrmService;
@@ -291,24 +290,6 @@ class ContactsManager extends Component
         $this->redirect(route('dashboard'), navigate: true);
     }
 
-    public function promoteToLead(int $contactId): void
-    {
-        $contact = Contact::findOrFail($contactId);
-        Lead::query()->updateOrCreate(
-            ['phone' => $contact->phone],
-            [
-                'contact_id' => $contact->id,
-                'name' => $contact->name,
-                'email' => $contact->email,
-                'business_name' => $contact->company,
-                'source' => $contact->googleAccount ? ('Google: '.$contact->googleAccount->email) : 'Contacts Directory',
-                'preferred_language' => $contact->preferred_language,
-                'notes' => $contact->context_notes,
-            ]
-        );
-        session()->flash('msg', "Added '{$contact->name}' to Leads Pipeline!");
-    }
-
     public function promoteToClient(int $contactId, InfoleenaCrmService $crm): void
     {
         $contact = Contact::findOrFail($contactId);
@@ -337,7 +318,7 @@ class ContactsManager extends Component
 
     public function render(GoogleContactsService $google)
     {
-        $contacts = Contact::with(['googleAccount', 'lead:id,contact_id,stage'])
+        $contacts = Contact::with(['googleAccount'])
             ->when($this->accountFilter === 'manual', fn ($q) => $q->whereNull('google_account_id'))
             ->when(is_numeric($this->accountFilter), fn ($q) => $q->where('google_account_id', (int) $this->accountFilter))
             ->when($this->search !== '', function ($q) {

@@ -13,7 +13,6 @@ class CallLog extends Model
         'ai_task_id',
         'voice_agent_id',
         'contact_id',
-        'lead_id',
         'crm_client_id',
         'crm_followup_id',
         'initiated_by',
@@ -72,11 +71,6 @@ class CallLog extends Model
     public function contact(): BelongsTo
     {
         return $this->belongsTo(Contact::class);
-    }
-
-    public function lead(): BelongsTo
-    {
-        return $this->belongsTo(Lead::class);
     }
 
     public function initiator(): BelongsTo

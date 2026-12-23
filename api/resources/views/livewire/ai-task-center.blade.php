@@ -57,7 +57,7 @@
 
                 <details class="group rounded-2xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800 p-4">
                     <summary class="cursor-pointer text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center justify-between">
-                        <span>Optional: Target Google Accounts, Contacts, Sales Leads, CRM Clients, or Paste Numbers</span>
+                        <span>Optional: Target Google Accounts, Contacts, Live CRM Clients (crm.infoleena.com), or Paste Numbers</span>
                         <span class="text-indigo-600 dark:text-indigo-400">Expand ▾</span>
                     </summary>
 
@@ -77,7 +77,7 @@
                         </div>
                     @endif
 
-                    <div class="mt-4 grid grid-cols-1 lg:grid-cols-4 gap-4">
+                    <div class="mt-4 grid grid-cols-1 lg:grid-cols-3 gap-4">
                         <div>
                             <div class="text-xs font-semibold text-slate-600 dark:text-slate-400 mb-2">Contacts ({{ $contacts->count() }})</div>
                             <div class="max-h-36 overflow-y-auto space-y-1.5 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
@@ -87,20 +87,6 @@
                                         <span class="font-semibold text-slate-800 dark:text-slate-200 truncate">{{ $c->name }}</span>
                                     </label>
                                 @endforeach
-                            </div>
-                        </div>
-
-                        <div>
-                            <div class="text-xs font-semibold text-amber-600 dark:text-amber-400 mb-2">Sales Leads ({{ $leads->count() }})</div>
-                            <div class="max-h-36 overflow-y-auto space-y-1.5 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                                @forelse ($leads as $ld)
-                                    <label class="flex items-center gap-2 text-xs cursor-pointer">
-                                        <input type="checkbox" wire:model="selected_lead_ids" value="{{ $ld->id }}" class="rounded border-slate-300 text-amber-600">
-                                        <span class="font-semibold text-slate-800 dark:text-slate-200 truncate">{{ $ld->business_name ?: $ld->name }}</span>
-                                    </label>
-                                @empty
-                                    <div class="text-[11px] text-slate-400 py-2">No leads saved yet.</div>
-                                @endforelse
                             </div>
                         </div>
 

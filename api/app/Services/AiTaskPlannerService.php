@@ -6,7 +6,6 @@ use App\Models\AiSetting;
 use App\Models\AiTask;
 use App\Models\CallLog;
 use App\Models\Contact;
-use App\Models\Lead;
 use App\Models\VoiceAgent;
 use Illuminate\Support\Facades\Http;
 
@@ -29,17 +28,15 @@ class AiTaskPlannerService
         string $extraTargetsCsv = '',
         ?int $userId = null,
         array $selectedGoogleAccountIds = [],
-        array $selectedLeadIds = [],
         array $selectedClientIds = []
     ): AiTask {
         $contacts = Contact::with('googleAccount')->orderBy('name')->limit(300)->get();
-        $leads = Lead::query()->orderBy('name')->limit(200)->get();
         $liveCrm = app(InfoleenaCrmService::class)->isConfigured()
             ? collect(app(InfoleenaCrmService::class)->fetchClients(['per_page' => 100])['items'] ?? [])
             : collect();
         $agents = VoiceAgent::query()->where('is_active', true)->get();
 
-        // Pre-resolve explicitly selected Google Accounts, Leads, CRM Clients, individual contacts, and pasted CSV lines
+        // Pre-resolve explicitly selected Google Accounts, Live CRM Clients, individual contacts, and pasted CSV lines
         $explicitTargets = [];
         if (! empty($selectedGoogleAccountIds)) {
             foreach ($contacts->whereIn('google_account_id', $selectedGoogleAccountIds) as $c) {
@@ -51,22 +48,6 @@ class AiTaskPlannerService
                         'phone' => $c->phone,
                         'language' => $c->preferred_language ?: 'Auto-Detect (All Indian Languages)',
                         'context' => $c->context_notes ?: ($c->company ?: ''),
-                    ];
-                }
-            }
-        }
-
-        if (! empty($selectedLeadIds)) {
-            foreach ($leads->whereIn('id', $selectedLeadIds) as $ld) {
-                $key = $this->cleanPhoneKey($ld->phone);
-                if (strlen($key) === 10) {
-                    $explicitTargets['p_'.$key] = [
-                        'contact_id' => $ld->contact_id,
-                        'lead_id' => $ld->id,
-                        'name' => $ld->name,
-                        'phone' => $ld->phone,
-                        'language' => $ld->preferred_language ?: 'Auto-Detect (All Indian Languages)',
-                        'context' => trim(($ld->business_name ? "Lead Turf: {$ld->business_name}. " : '').($ld->notes ?? '')),
                     ];
                 }
             }
@@ -153,16 +134,6 @@ class AiTaskPlannerService
                 'google_account' => $c->googleAccount?->displayLabel(),
                 'tags' => $c->tags,
                 'notes' => $c->context_notes,
-            ]))
-            ->concat($leads->take(60)->map(fn ($ld) => [
-                'record_type' => 'lead',
-                'id' => $ld->id,
-                'name' => $ld->name,
-                'phone' => $ld->phone,
-                'company' => $ld->business_name,
-                'city' => $ld->city,
-                'stage' => $ld->stage,
-                'notes' => $ld->notes,
             ]))
             ->concat($liveCrm->take(60)->map(fn (array $cl) => [
                 'record_type' => 'crm_client',
@@ -285,16 +256,11 @@ class AiTaskPlannerService
         }
 
         foreach ($targets as $target) {
-            $tKey = $this->cleanPhoneKey((string) ($target['phone'] ?? ''));
-            $leadId = $target['lead_id'] ?? (strlen($tKey) === 10 ? Lead::query()->where('phone', 'like', "%{$tKey}")->value('id') : null);
-            $clientId = $target['crm_client_id'] ?? null;
-
             CallLog::query()->create([
                 'ai_task_id' => $task->id,
                 'voice_agent_id' => $task->voice_agent_id,
                 'contact_id' => $target['contact_id'] ?? null,
-                'lead_id' => $leadId,
-                'crm_client_id' => $clientId,
+                'crm_client_id' => $target['crm_client_id'] ?? null,
                 'initiated_by' => $task->created_by,
                 'direction' => 'outbound',
                 'workflow_type' => $task->workflow_type,

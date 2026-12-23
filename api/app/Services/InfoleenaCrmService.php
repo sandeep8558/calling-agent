@@ -743,7 +743,6 @@ class InfoleenaCrmService
                 voiceAgentId: $call->voice_agent_id,
                 initiatedBy: $call->initiated_by,
                 language: $call->language,
-                leadId: $call->lead_id,
                 contactId: $call->contact_id
             );
         }
@@ -850,7 +849,6 @@ class InfoleenaCrmService
         ?int $voiceAgentId = null,
         ?int $initiatedBy = null,
         ?string $language = null,
-        ?int $leadId = null,
         ?int $contactId = null
     ): CallLog {
         $agent = $voiceAgentId
@@ -864,7 +862,6 @@ class InfoleenaCrmService
         return CallLog::query()->create([
             'voice_agent_id' => $agent?->id,
             'contact_id' => $contactId,
-            'lead_id' => $leadId,
             'crm_client_id' => $crmClientId,
             'crm_followup_id' => $crmFollowUpId,
             'initiated_by' => $initiatedBy,

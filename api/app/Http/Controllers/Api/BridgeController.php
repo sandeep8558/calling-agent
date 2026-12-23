@@ -6,7 +6,6 @@ use App\Http\Controllers\Controller;
 use App\Models\AiSetting;
 use App\Models\CallLog;
 use App\Models\Contact;
-use App\Models\Lead;
 use App\Models\VoiceAgent;
 use App\Services\AiTaskPlannerService;
 use App\Services\InfoleenaCrmService;
@@ -204,51 +203,6 @@ class BridgeController extends Controller
                 'status' => $callLog->outcome === 'interested' ? 'interested' : 'contacted',
                 'last_called_at' => now(),
             ]);
-        }
-
-        // Sync call outcome into local Leads Pipeline when applicable (zero local CRM client duplication)
-        if ($callLog->status === 'completed' && $callLog->answered_at) {
-            $extracted = is_array($callLog->extracted_data) ? $callLog->extracted_data : [];
-            $rawReschedule = trim((string) ($extracted['reschedule_at'] ?? $extracted['callback_time'] ?? ''));
-
-            if ($callLog->workflow_type === 'marketing' || $callLog->lead_id) {
-                $stage = match ($callLog->outcome) {
-                    'interested' => 'interested',
-                    'callback_requested' => 'callback_scheduled',
-                    'not_interested' => 'lost',
-                    default => 'attempted',
-                };
-                $callbackAt = ($callLog->outcome === 'callback_requested' || $rawReschedule !== '')
-                    ? app(InfoleenaCrmService::class)->parseRescheduleTimeIst($rawReschedule)
-                    : null;
-
-                $lead = $callLog->lead ?: Lead::query()->where('phone', $callLog->phone_number)->first();
-                if ($lead) {
-                    $lead->update([
-                        'stage' => $lead->stage === 'converted' ? 'converted' : $stage,
-                        'business_name' => $extracted['turf_name'] ?? $lead->business_name,
-                        'city' => $extracted['city'] ?? $lead->city,
-                        'callback_at' => $callbackAt ?: $lead->callback_at,
-                        'notes' => $callLog->summary ?: $lead->notes,
-                        'last_called_at' => now(),
-                    ]);
-                } elseif (in_array($callLog->outcome, ['interested', 'callback_requested'], true)) {
-                    $newLead = Lead::query()->create([
-                        'contact_id' => $callLog->contact_id,
-                        'name' => $extracted['owner_name'] ?? $callLog->contact_name ?: 'Marketing Lead',
-                        'phone' => $callLog->phone_number,
-                        'business_name' => $extracted['turf_name'] ?? null,
-                        'city' => $extracted['city'] ?? null,
-                        'source' => 'Outbound AI Call',
-                        'preferred_language' => $callLog->language,
-                        'stage' => $stage,
-                        'callback_at' => $callbackAt,
-                        'notes' => $callLog->summary,
-                        'last_called_at' => now(),
-                    ]);
-                    $callLog->update(['lead_id' => $newLead->id]);
-                }
-            }
         }
 
         // Live crm.infoleena.com Interaction Logging, Follow-Up Completion & Autonomous AI Call Rescheduling

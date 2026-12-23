@@ -4,7 +4,6 @@ namespace Database\Seeders;
 
 use App\Models\AiSetting;
 use App\Models\Contact;
-use App\Models\Lead;
 use App\Models\User;
 use App\Support\TurfAgentsProvisioner;
 use Illuminate\Database\Seeder;
@@ -77,19 +76,6 @@ class DatabaseSeeder extends Seeder
                 'tags' => 'Admin, Operations',
                 'context_notes' => 'Platform director for turf.infoleena.com.',
                 'status' => 'new',
-            ]
-        );
-
-        Lead::query()->updateOrCreate(
-            ['phone' => '9820112233'],
-            [
-                'name' => 'Rohit Deshmukh',
-                'business_name' => 'Skyline Box Cricket Arena',
-                'city' => 'Thane',
-                'source' => 'Turf Marketing Hub',
-                'preferred_language' => 'Marathi (मराठी)',
-                'stage' => 'interested',
-                'notes' => '2 synthetic Box Cricket courts; interested in 30-day 0% commission trial & ₹999 Founder Offer.',
             ]
         );
     }
