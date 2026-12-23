@@ -88,19 +88,22 @@ class GeminiVoiceBrain:
             contact_ctx += f"\nCustomer Context/Notes: {context_notes}"
 
         is_auto = "auto-detect" in (language or "").lower()
-        if is_auto:
-            lang_directive = (
-                "Automatically detect whichever Indian language the caller speaks "
-                "(Hindi, Hinglish, Marathi, Gujarati, Bengali, Tamil, Telugu, Kannada, Malayalam, Punjabi, "
-                "Odia, Assamese, Urdu, Konkani, Nepali, Maithili, Sindhi, Kashmiri, Dogri, Manipuri, Bodo, "
-                "Santali, Sanskrit, or Indian English) and reply fluently in that exact same language using its native script."
-            )
-        else:
-            lang_directive = (
-                f"Speak primarily in {language} using its natural spoken phrasing and native script so neural TTS "
-                f"pronounces every syllable authentically. If the caller switches to another Indian language mid-call, "
-                f"adapt smoothly to their language."
-            )
+        fallback_note = (
+            'If the caller only says a neutral greeting like "Hello", respond in warm Hinglish / Indian English until they speak a specific language.'
+            if is_auto
+            else f'Only if the caller utterance is neutral/ambiguous (like "Hello"), use {language} as the default.'
+        )
+        lang_directive = (
+            "EVERY AGENT IS 100% OMNILINGUAL ACROSS ALL INDIAN LANGUAGES "
+            "(Hindi, Hinglish, Indian English, Marathi, Gujarati, Bengali, Tamil, Telugu, Kannada, Malayalam, "
+            "Punjabi, Odia, Assamese, Urdu, Konkani, Nepali, Maithili, Sindhi, Kashmiri, Dogri, Manipuri/Meitei, "
+            "Bodo, Santali, and Sanskrit). "
+            "CRITICAL RULE: Always detect whichever language the caller actually spoke (or asked you to speak) in this audio turn "
+            "and reply fluently in THAT EXACT SAME LANGUAGE using its natural spoken phrasing and native script "
+            "(or Roman Hinglish when mixing Hindi+English) so neural TTS pronounces every syllable authentically — "
+            "switching languages immediately mid-call whenever the caller switches! "
+            + fallback_note
+        )
 
         closing_hint = (
             "\nIMPORTANT: This is the final turn of the call. Politely wrap up in the caller's language, set end_call=true, and provide summary."

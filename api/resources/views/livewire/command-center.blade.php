@@ -204,9 +204,9 @@
                         </div>
 
                         <div>
-                            <x-input-label for="call_language" value="Spoken Indian Language" />
+                            <x-input-label for="call_language" value="Opening Greeting Language (Auto-Switches Live)" />
                             <select wire:model="call_language" id="call_language" class="mt-1.5 block w-full rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-900/80 dark:text-slate-100 text-sm focus:border-indigo-500 focus:ring-indigo-500">
-                                <option value="">— Use Agent Default —</option>
+                                <option value="">— Auto-Detect (All 25 Indian Languages) —</option>
                                 @foreach ($languageOptions as $langKey => $langLabel)
                                     <option value="{{ $langKey }}">{{ $langLabel }}</option>
                                 @endforeach

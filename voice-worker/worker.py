@@ -241,13 +241,14 @@ def run_voice_conversation(
 
             caller_text = (ai_res.get("caller_transcript") or "").strip()
             agent_reply = (ai_res.get("agent_reply") or "").strip()
+            detected_language = (ai_res.get("detected_language") or "").strip()
             end_call = bool(ai_res.get("end_call"))
             final_outcome = ai_res.get("outcome") or final_outcome
             final_summary = ai_res.get("summary") or final_summary
             extracted_data = ai_res.get("extracted_data") if isinstance(ai_res.get("extracted_data"), dict) else {}
             latency_ms = ai_res.get("latency_ms", 0)
 
-            print(f"  Caller: {caller_text!r}", flush=True)
+            print(f"  Caller [{detected_language or 'auto'}]: {caller_text!r}", flush=True)
             print(f"  Agent ({latency_ms}ms): {agent_reply!r} [end={end_call}]", flush=True)
             if extracted_data:
                 print(f"  Extracted ({workflow_type}): {extracted_data}", flush=True)
@@ -255,9 +256,13 @@ def run_voice_conversation(
             if caller_text:
                 silence_count = 0
                 history.append({"role": "caller", "content": caller_text})
-                notify({"turn": {"role": "caller", "content": caller_text, "latency_ms": 0}, "extracted_data": extracted_data})
+                notify({
+                    "turn": {"role": "caller", "content": caller_text, "latency_ms": 0},
+                    "extracted_data": extracted_data,
+                    "detected_language": detected_language or None,
+                })
             elif extracted_data:
-                notify({"extracted_data": extracted_data})
+                notify({"extracted_data": extracted_data, "detected_language": detected_language or None})
 
             if agent_reply and modem.get_active_call_state() == 0 and not abort_requested:
                 reply_wav, reply_dur = tts.synthesize_8k_wav(agent_reply)

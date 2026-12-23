@@ -186,6 +186,10 @@ class BridgeController extends Controller
             ]);
         }
 
+        if ($request->filled('detected_language')) {
+            $callLog->update(['language' => (string) $request->input('detected_language')]);
+        }
+
         $callLog->refresh();
 
         if ($callLog->contact && in_array($callLog->outcome, ['interested', 'completed'], true)) {

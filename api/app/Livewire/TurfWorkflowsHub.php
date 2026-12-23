@@ -21,11 +21,11 @@ class TurfWorkflowsHub extends Component
     public string $onb_owner_name = '';
     public string $onb_phone = '';
     public string $onb_turf_hint = '';
-    public string $onb_language = 'English / Hinglish';
+    public string $onb_language = 'Auto-Detect (All Indian Languages)';
 
     // Outbound marketing batch campaign form
     public string $campaign_leads_csv = '';
-    public string $campaign_language = 'English / Hinglish';
+    public string $campaign_language = 'Auto-Detect (All Indian Languages)';
 
     public function mount(): void
     {

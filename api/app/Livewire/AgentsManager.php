@@ -17,7 +17,7 @@ class AgentsManager extends Component
     public string $name = '';
     public string $role_title = '';
     public string $workflow_type = 'general';
-    public string $language = 'English / Hinglish';
+    public string $language = 'Auto-Detect (All Indian Languages)';
     public string $tts_engine = 'gemini_tts';
     public string $voice_name = 'Aoede';
     public string $greeting_message = 'Namaste {name}! How can I help you today?';
@@ -32,11 +32,11 @@ class AgentsManager extends Component
     {
         $this->reset(['editingId', 'name', 'role_title']);
         $this->workflow_type = 'general';
-        $this->language = 'English / Hinglish';
+        $this->language = 'Auto-Detect (All Indian Languages)';
         $this->tts_engine = 'gemini_tts';
         $this->voice_name = 'Aoede';
-        $this->greeting_message = 'Namaste {name}! Main AI assistant bol raha hoon. Aaj main aapki kya madad kar sakta hoon?';
-        $this->system_prompt = "You are a polite, helpful Indian AI voice calling assistant.\n- Keep spoken responses concise (1-2 sentences).\n- Match the caller's language naturally (English, Hindi, or Hinglish).";
+        $this->greeting_message = IndianLanguages::sampleGreeting('Auto-Detect (All Indian Languages)');
+        $this->system_prompt = "You are a polite, helpful Indian AI voice calling assistant.\n- You speak ALL 22 Indian Scheduled Languages, Hinglish, and English fluently.\n- Immediately match and switch to whichever language the caller speaks.\n- Keep spoken responses concise (1-2 sentences).";
         $this->listen_seconds = 4.8;
         $this->max_turns = 8;
         $this->is_active = true;

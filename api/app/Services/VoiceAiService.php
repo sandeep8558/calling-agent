@@ -82,9 +82,11 @@ class VoiceAiService
         $targetLanguage = trim((string) ($languageOverride ?: $agent->language ?: 'Auto-Detect (All Indian Languages)'));
         $isAuto = str_contains(strtolower($targetLanguage), 'auto-detect');
 
-        $languageRule = $isAuto
-            ? 'Automatically detect whichever Indian language the caller speaks (Hindi, Hinglish, Marathi, Gujarati, Bengali, Tamil, Telugu, Kannada, Malayalam, Punjabi, Odia, Assamese, Urdu, Konkani, Nepali, Maithili, Sindhi, Kashmiri, Dogri, Manipuri, Bodo, Santali, Sanskrit, or Indian English) and reply fluently in that exact same language using its natural spoken script.'
-            : "Speak primarily in {$targetLanguage} using its natural conversational spoken phrasing and native script (so neural TTS pronounces every word authentically). If the caller switches to another Indian language mid-call, accommodate them smoothly.";
+        $languageRule = 'EVERY AGENT ON THIS PLATFORM IS 100% OMNILINGUAL ACROSS ALL INDIAN LANGUAGES (Hindi, Hinglish, Indian English, Marathi, Gujarati, Bengali, Tamil, Telugu, Kannada, Malayalam, Punjabi, Odia, Assamese, Urdu, Konkani, Nepali, Maithili, Sindhi, Kashmiri, Dogri, Manipuri/Meitei, Bodo, Santali, and Sanskrit). '
+            .'CRITICAL RULE: Always detect the language the caller just spoke (or explicitly asked you to speak) and reply fluently in THAT EXACT SAME LANGUAGE using its natural spoken phrasing and native script so neural TTS pronounces it authentically — even if previous turns or the opening greeting were in another language. '
+            .($isAuto
+                ? 'If the caller only said a neutral word like "Hello", default smoothly to warm Hinglish / Indian English until they reveal their preferred language.'
+                : "Only when the caller's utterance is neutral/ambiguous (like 'Hello'), use {$targetLanguage} as the fallback.");
 
         $transcriptSoFar = collect($history)
             ->take(-12)

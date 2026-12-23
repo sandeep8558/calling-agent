@@ -50,7 +50,7 @@
                             <x-text-input wire:model="role_title" id="role_title" type="text" class="mt-1.5 block w-full" placeholder="Booking & Reception Desk" />
                         </div>
                         <div>
-                            <x-input-label for="language" value="Primary Indian Language" />
+                            <x-input-label for="language" value="Opening Greeting Language (Speaks All 25 Live)" />
                             <select wire:model.live="language" id="language" class="mt-1.5 block w-full rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-900/80 dark:text-slate-100 text-sm">
                                 @foreach ($languageOptions as $langKey => $langLabel)
                                     <option value="{{ $langKey }}">{{ $langLabel }}</option>
@@ -152,7 +152,7 @@
 
                         <div class="mt-4 flex flex-wrap gap-2 text-xs">
                             <span class="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-semibold">{{ $agent->workflowBadgeLabel() }}</span>
-                            <span class="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium">{{ $agent->language }}</span>
+                            <span class="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-semibold">Speaks All 25 Indian Languages</span>
                             <span class="px-2.5 py-1 rounded-lg bg-violet-50 dark:bg-violet-950/60 text-violet-700 dark:text-violet-300 font-medium">Voice: {{ $agent->voice_name }}</span>
                             <span class="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">{{ $agent->call_logs_count }} calls</span>
                         </div>

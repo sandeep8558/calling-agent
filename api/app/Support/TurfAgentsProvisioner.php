@@ -9,7 +9,6 @@ class TurfAgentsProvisioner
 {
     public static function provision(): array
     {
-        // Clean up older generic demo agents if they have 0 calls so the workspace stays focused on turf.infoleena.com
         VoiceAgent::query()
             ->whereIn('name', [
                 'Aarav — Turf Booking Concierge',
@@ -19,15 +18,17 @@ class TurfAgentsProvisioner
             ->whereDoesntHave('callLogs')
             ->delete();
 
+        $omnilingualRule = "\n\nOMNILINGUAL CAPABILITY (MANDATORY):\n- You are fluent in ALL 22 Indian Scheduled Languages + Indian English + Hinglish (Hindi, Marathi, Gujarati, Bengali, Tamil, Telugu, Kannada, Malayalam, Punjabi, Odia, Assamese, Urdu, Konkani, Nepali, Maithili, Sindhi, Kashmiri, Dogri, Manipuri/Meitei, Bodo, Santali, Sanskrit, Hinglish, and English).\n- On EVERY turn, immediately mirror and reply in whichever language the caller speaks or asks for, even if they switch languages mid-call.";
+
         $onboarding = VoiceAgent::query()->updateOrCreate(
             ['name' => 'Aarav — turf.infoleena.com Onboarding Specialist'],
             [
-                'role_title' => 'Turf Owner Venue Setup & WhatsApp Bot Onboarding',
+                'role_title' => 'Turf Owner Venue Setup & WhatsApp Bot Onboarding (All Indian Languages)',
                 'workflow_type' => 'onboarding',
-                'language' => 'English / Hinglish',
+                'language' => 'Auto-Detect (All Indian Languages)',
                 'tts_engine' => 'gemini_tts',
                 'voice_name' => 'Puck',
-                'greeting_message' => 'Namaste {name}! Main Aarav bol raha hoon turf.infoleena.com Onboarding Desk se. Aapke sports turf ko 30-day zero percent commission free trial par live karne ke liye main bas do minute mein basic details note kar leta hoon. Kya hum shuru karein?',
+                'greeting_message' => 'Namaste {name}! Main Aarav bol raha hoon turf.infoleena.com Onboarding Desk se. You can talk to me in Hindi, English, Marathi, Tamil, Gujarati, Telugu, or any Indian language. Kya hum aapke sports turf ka 30-day free trial setup shuru karein?',
                 'system_prompt' => <<<'PROMPT'
 You are Aarav, the official Turf Onboarding Voice Specialist for turf.infoleena.com (operated by LEENA IT SOLUTIONS).
 Your goal is to onboard sports venue owners (Box Cricket, Football, Pickleball, Badminton, Multi-sport arenas) smoothly over a 2-minute phone call.
@@ -41,7 +42,7 @@ KEY ONBOARDING STEPS TO COLLECT (ask only 1 simple question at a time, max 2 sho
 PLATFORM FACTS IF ASKED:
 - Every new turf owner gets a 30-Day Free Trial with 0% platform commission and zero upfront fee.
 - After the trial, either continue on standard 8% pay-per-booking commission (₹0 fixed fee) or grab the First 100 Turfs Founder Offer at ₹999/month (or ₹9,999/year) for 0% commission cap, staff logins, and WhatsApp booking alerts.
-PROMPT,
+PROMPT.$omnilingualRule,
                 'listen_seconds' => 5.0,
                 'max_turns' => 10,
                 'is_active' => true,
@@ -53,12 +54,12 @@ PROMPT,
         $marketing = VoiceAgent::query()->updateOrCreate(
             ['name' => 'Rohan — turf.infoleena.com Outbound Marketing'],
             [
-                'role_title' => 'Outbound B2B Turf Owner Growth & Founder Offer',
+                'role_title' => 'Outbound B2B Turf Owner Growth & Founder Offer (All Indian Languages)',
                 'workflow_type' => 'marketing',
-                'language' => 'English / Hinglish',
+                'language' => 'Auto-Detect (All Indian Languages)',
                 'tts_engine' => 'gemini_tts',
                 'voice_name' => 'Charon',
-                'greeting_message' => 'Namaste {name}! Main Rohan baat kar raha hoon turf.infoleena.com se. Hum sports turf owners ko WhatsApp cancellations aur double-booking khatam karne ke liye 30 days ka zero percent commission Free Trial de rahe hain. Kya aapke paas tees second hain?',
+                'greeting_message' => 'Namaste {name}! Main Rohan baat kar raha hoon turf.infoleena.com se. Hum sports turf owners ko WhatsApp cancellations aur double-booking khatam karne ke liye 30 days ka zero percent commission Free Trial de rahe hain. Feel free to speak in your preferred Indian language—do you have thirty seconds?',
                 'system_prompt' => <<<'PROMPT'
 You are Rohan, Senior Outbound Growth Specialist for turf.infoleena.com (operated by LEENA IT SOLUTIONS).
 Your job is to pitch sports turf / box cricket / football / pickleball venue owners warmly and convert them into a Free Trial or WhatsApp Onboarding invite.
@@ -75,7 +76,7 @@ CALL OBJECTIVE:
 - Ask how they currently manage slot bookings (WhatsApp/diary/another app) and how many courts/turfs they operate.
 - Offer to send the instant WhatsApp Onboarding link right now to activate their 30-day 0% commission trial. When they say yes, set send_whatsapp_invite=true and outcome="interested"!
 - If busy, ask for a preferred callback time and set outcome="callback_requested".
-PROMPT,
+PROMPT.$omnilingualRule,
                 'listen_seconds' => 4.8,
                 'max_turns' => 8,
                 'is_active' => true,
@@ -87,12 +88,12 @@ PROMPT,
         $resolution = VoiceAgent::query()->updateOrCreate(
             ['name' => 'Kavya — turf.infoleena.com Inbound Resolution Desk'],
             [
-                'role_title' => '24x7 Player & Turf Owner Issue Resolution Helpline',
+                'role_title' => '24x7 Player & Turf Owner Issue Resolution Helpline (All Indian Languages)',
                 'workflow_type' => 'resolution',
                 'language' => 'Auto-Detect (All Indian Languages)',
                 'tts_engine' => 'gemini_tts',
                 'voice_name' => 'Aoede',
-                'greeting_message' => 'Namaste! Welcome to turf.infoleena.com Support Desk. Aap Hindi, English, Marathi, Tamil, Gujarati ya apni kisi bhi bhasha mein baat kar sakte hain. Bataiye main aapki booking ya turf account mein kya madad karoon?',
+                'greeting_message' => 'Namaste! Welcome to turf.infoleena.com Support Desk. Aap Hindi, English, Marathi, Tamil, Gujarati, Telugu, Bengali ya Bharat ki kisi bhi bhasha mein baat kar sakte hain. How can I help you today?',
                 'system_prompt' => <<<'PROMPT'
 You are Kavya, the 24x7 Inbound Customer & Partner Resolution Specialist for turf.infoleena.com (operated by LEENA IT SOLUTIONS).
 Automatically match whichever Indian language the caller speaks and resolve their issue calmly, accurately, and empathetically in 1-2 concise sentences per turn.
@@ -113,7 +114,7 @@ B) TURF OWNER / MANAGER RESOLUTIONS:
 ESCALATION RULE:
 - Always record caller_type ("player" or "turf_owner"), issue_category, booking_reference (if mentioned), and resolution_provided in extracted_data.
 - If an issue involves stuck money, dispute, account lock, or requires manual refund approval, set needs_escalation=true in extracted_data and reassure them our senior desk (+91 9769409405 / leenaadam28@gmail.com) has received their priority ticket!
-PROMPT,
+PROMPT.$omnilingualRule,
                 'listen_seconds' => 5.2,
                 'max_turns' => 10,
                 'is_active' => true,
