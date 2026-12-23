@@ -26,6 +26,22 @@ _GEMINI_HTTP = httpx.Client(
 )
 _GREETING_TRANSLATION_CACHE: Dict[Tuple[str, str], str] = {}
 
+# Instant 0ms gender-accurate native greetings for remembered callers (zero LLM wait before answering inbound calls!)
+_INSTANT_HELPLINE_GREETINGS: Dict[str, str] = {
+    "marathi": "नमस्कार! माझे नाव काव्या आहे. टर्फ डॉट इन्फोलीना डॉट कॉम हेल्पलाईनवर आपले स्वागत आहे. आज मी आपली कशी मदत करू शकते?",
+    "hindi": "नमस्ते! मेरा नाम काव्या है। टर्फ डॉट इन्फोलीना डॉट कॉम हेल्पलाइन में आपका स्वागत है। आज मैं आपकी क्या सहायता कर सकती हूँ?",
+    "tamil": "வணக்கம்! என் பெயர் காவியா. turf dot infoleena dot com உதவி மையத்திற்கு வரவேற்கிறோம். இன்று உங்களுக்கு நான் எப்படி உதவலாம்?",
+    "gujarati": "નમસ્તે! મારું નામ કાવ્યા છે. turf dot infoleena dot com હેલ્પલાઇનમાં આપનું સ્વાગત છે. આજે હું આપની શું મદદ કરી શકું?",
+    "telugu": "నమస్కారం! నా పేరు కావ్య. turf dot infoleena dot com హెల్ప్‌లైన్‌కు స్వాగతం. ఈరోజు నేను మీకు ఎలా సహాయం చేయగలను?",
+    "kannada": "ನಮಸ್ಕಾರ! ನನ್ನ ಹೆಸರು ಕಾವ್ಯ. turf dot infoleena dot com ಸಹಾಯವಾಣಿಗೆ ಸ್ವಾಗತ. ಇಂದು ನಾನು ನಿಮಗೆ ಹೇಗೆ ಸಹಾಯ ಮಾಡಲಿ?",
+    "malayalam": "നമസ്കാരം! എന്റെ പേര് കാവ്യ. turf dot infoleena dot com ഹെൽപ്പ്‌ലൈനിലേക്ക് സ്വാഗതം. ഇന്ന് ഞാൻ നിങ്ങളെ എങ്ങനെ സഹായിക്കണം?",
+    "bengali": "নমস্কার! আমার নাম কাব্য। turf dot infoleena dot com হেল্পলাইনে আপনাকে স্বাগতম। আজ আমি আপনাকে কীভাবে সাহায্য করতে পারি?",
+    "punjabi": "ਸਤਿ ਸ੍ਰੀ ਅਕਾਲ! ਮੇਰਾ ਨਾਮ ਕਾਵਿਆ ਹੈ। turf dot infoleena dot com ਹੈਲਪਲਾਈਨ ਵਿੱਚ ਤੁਹਾਡਾ ਸੁਆਗਤ ਹੈ। ਅੱਜ ਮੈਂ ਤੁਹਾਡੀ ਕੀ ਮਦਦ ਕਰ ਸਕਦੀ ਹਾਂ?",
+    "urdu": "آداب! میرا نام کاویا ہے۔ turf dot infoleena dot com ہیلپ لائن میں خوش آمدید۔ آج میں آپ کی کیا مدد کر سکتی ہوں؟",
+    "nepali": "नमस्ते! मेरो नाम काव्या हो। टर्फ डट इन्फोलिना डट कम हेल्पलाइनमा स्वागत छ। आज म तपाईंलाई कसरी सहयोग गर्न सक्छु?",
+    "english": "Hello! My name is Kavya, welcome to turf dot infoleena dot com official helpline. How can I help you today?",
+}
+
 _EARLY_LANG_RE = re.compile(r'"selected_language"\s*:\s*"((?:[^"\\]|\\.)*)"')
 _EARLY_REPLY_RE = re.compile(r'"agent_reply"\s*:\s*"((?:[^"\\]|\\.)*)"')
 
@@ -61,13 +77,21 @@ class GeminiVoiceBrain:
         self.models = models
 
     def localize_greeting(self, greeting_text: str, target_language: str, base_language: str = "") -> str:
-        """Adapts an opening greeting into the customer's remembered Indian language (cached in RAM for 0ms repeat calls)."""
+        """Adapts an opening greeting into the customer's remembered Indian language (0ms instant lookup for helpline!)."""
         if (
-            not self.api_key
-            or not target_language
+            not target_language
             or target_language == base_language
             or "auto-detect" in target_language.lower()
         ):
+            return greeting_text
+
+        low_lang = target_language.lower()
+        if "helpline" in greeting_text.lower() or "how can i help" in greeting_text.lower():
+            for key, native_greet in _INSTANT_HELPLINE_GREETINGS.items():
+                if key in low_lang:
+                    return native_greet
+
+        if not self.api_key:
             return greeting_text
 
         cache_key = (target_language.strip(), greeting_text.strip())
@@ -111,8 +135,9 @@ class GeminiVoiceBrain:
         workflow_type: str = "general",
         is_last_turn: bool = False,
         locked_language: Optional[str] = None,
-        audio_mime: str = "audio/mp3",
+        audio_mime: str = "audio/wav",
         on_early_reply: Optional[Callable[[str, str], None]] = None,
+        agent_name: str = "Kavya",
     ) -> Dict:
         if not self.api_key:
             raise RuntimeError("GEMINI_API_KEY is missing.")
@@ -169,7 +194,9 @@ class GeminiVoiceBrain:
         ist_str = ist_now.strftime("%Y-%m-%d %H:%M:%S (%A)")
 
         # Notice Key #1 is "selected_language" and Key #2 is "agent_reply" so SSE streams the spoken reply FIRST (~800ms)!
+        short_persona = (agent_name.split("—")[0].split("-")[0].strip() or "Kavya")
         instruction = f"""Real-time Indian Phone Voice Agent for turf.infoleena.com ({workflow_type}). Now IST: {ist_str}
+YOUR PERSONAL NAME & IDENTITY: Your name is {short_persona} (official AI voice assistant of turf.infoleena.com).
 Instructions:
 {system_prompt}
 
@@ -181,6 +208,7 @@ Transcript:
 
 SPEED, NATIVE SCRIPT & CONVERSATION INTELLIGENCE RULES:
 - Output keys IN THIS EXACT ORDER: "selected_language" FIRST, "agent_reply" SECOND, then the remaining keys!
+- ALWAYS ANSWER THE CALLER'S DIRECT QUESTION FIRST! For example, if the caller asks "आपलं नाव काय?" / "तुमचं नाव काय?" / "कोण बोलतंय?" / "What is your name?", directly tell them your name is {short_persona} from turf.infoleena.com and ask how you can help — NEVER ignore their direct question just to push onboarding questions from Context!
 - STRICT SCRIPT RULE: Write "agent_reply" in the NATIVE Unicode script of the spoken language (e.g. देवनागरी for Marathi/Hindi, தமிழ் for Tamil, ગુજરાતી for Gujarati, తెలుగు for Telugu, ಕನ್ನಡ for Kannada, മലയാളം for Malayalam, বাংলা for Bengali, ਪੰਜਾਬੀ for Punjabi) — NEVER Roman transliteration unless Hinglish or English!
 - Keep "agent_reply" to ONE natural, warm spoken sentence (10 to 16 words max, no markdown/emojis).
 - NEVER REPEAT THE SAME QUESTION TWICE IN A ROW! Listen carefully to what the caller actually just said:

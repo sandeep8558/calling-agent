@@ -17,7 +17,7 @@ from typing import Dict, List, Optional, Tuple
 import requests
 from dotenv import load_dotenv
 
-from gemini_client import GeminiVoiceBrain, warm_gemini_connection
+from gemini_client import _INSTANT_HELPLINE_GREETINGS, GeminiVoiceBrain, warm_gemini_connection
 from modem_ec200u import QuectelEC200UModem, stitch_call_recording
 from tts_engine import SpeechSynthesizer, warm_tts_connections
 from vad_audio import prepare_caller_audio
@@ -124,6 +124,7 @@ def run_voice_conversation(
     contact_name = call_spec.get("contact_name") or ""
     context_notes = call_spec.get("context_notes") or ""
     agent = call_spec.get("agent") or {}
+    agent_name = (agent.get("name") or "Kavya").strip()
 
     system_prompt = agent.get("system_prompt") or "You are a polite, helpful AI phone assistant."
     greeting_tpl = agent.get("greeting_message") or "Hello! I am an AI assistant calling to help you today."
@@ -333,6 +334,7 @@ def run_voice_conversation(
                 locked_language=locked_language,
                 audio_mime=trimmed_mime,
                 on_early_reply=_launch_parallel_tts,
+                agent_name=agent_name,
             )
 
             caller_text = (ai_res.get("caller_transcript") or "").strip()
