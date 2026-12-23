@@ -90,22 +90,20 @@ class TurfPlatformService
     }
 
     /**
-     * Trigger the official WhatsApp Turf Onboarding Bot on turf.infoleena.com for a turf owner.
+     * Trigger the official WhatsApp Turf Onboarding Bot directly for a CRM Client or phone number.
      */
-    public function sendWhatsAppOnboardingInvite(CallLog $call, bool $useTemplate = false): array
+    public function sendDirectWhatsAppInvite(string $rawPhone, string $ownerName = 'Partner', string $language = '', bool $useTemplate = false): array
     {
         $setting = AiSetting::current();
         $baseUrl = rtrim((string) ($setting->turf_api_base_url ?: 'https://turf.infoleena.com'), '/');
         $webhookKey = trim((string) ($setting->turf_webhook_key ?: 'lits_crm_intake_2026'));
-        $mobile10 = $this->normalizeTenDigit($call->phone_number);
+        $mobile10 = $this->normalizeTenDigit($rawPhone);
 
         if (strlen($mobile10) !== 10) {
             return ['ok' => false, 'message' => 'Valid 10-digit mobile number required for WhatsApp invite.'];
         }
 
-        $extracted = is_array($call->extracted_data) ? $call->extracted_data : [];
-        $ownerName = $extracted['owner_name'] ?? $call->contact_name ?: 'Partner';
-        $lang = $this->mapToTurfBotLanguageCode((string) $call->language);
+        $lang = $this->mapToTurfBotLanguageCode($language);
 
         try {
             $resp = Http::timeout(8)
@@ -113,32 +111,44 @@ class TurfPlatformService
                 ->withHeaders(['X-CRM-Webhook-Key' => $webhookKey])
                 ->post("{$baseUrl}/api/webhooks/whatsapp-onboarding/invite", [
                     'mobile' => $mobile10,
-                    'name' => $ownerName,
+                    'name' => $ownerName ?: 'Partner',
                     'language' => $lang,
                     'use_template_first' => $useTemplate,
                 ]);
 
             $json = $resp->json() ?: [];
-            if ($resp->successful() && ! empty($json['ok'])) {
-                $call->update(['whatsapp_invite_sent' => true]);
-
-                return ['ok' => true, 'message' => $json['message'] ?? 'WhatsApp Onboarding Bot triggered on turf.infoleena.com.'];
-            }
-
-            // Even if Meta 24h template isn't configured yet, session is created on turf.infoleena.com!
-            if (! empty($json['session_id'])) {
-                $call->update(['whatsapp_invite_sent' => true]);
-            }
+            $ok = ($resp->successful() && ! empty($json['ok'])) || ! empty($json['session_id']);
 
             return [
-                'ok' => ! empty($json['ok']),
-                'message' => $json['message'] ?? ("HTTP {$resp->status()} from turf.infoleena.com"),
+                'ok' => $ok,
+                'message' => $json['message'] ?? ($ok ? 'WhatsApp Onboarding Bot triggered on turf.infoleena.com.' : "HTTP {$resp->status()} from turf.infoleena.com"),
             ];
         } catch (\Throwable $e) {
-            Log::warning('Turf WhatsApp invite error: '.$e->getMessage());
+            Log::warning('Turf direct WhatsApp invite error: '.$e->getMessage());
 
             return ['ok' => false, 'message' => $e->getMessage()];
         }
+    }
+
+    /**
+     * Trigger the official WhatsApp Turf Onboarding Bot on turf.infoleena.com for a turf owner.
+     */
+    public function sendWhatsAppOnboardingInvite(CallLog $call, bool $useTemplate = false): array
+    {
+        $extracted = is_array($call->extracted_data) ? $call->extracted_data : [];
+        $ownerName = (string) ($extracted['owner_name'] ?? $call->contact_name ?: 'Partner');
+        $result = $this->sendDirectWhatsAppInvite(
+            rawPhone: (string) $call->phone_number,
+            ownerName: $ownerName,
+            language: (string) $call->language,
+            useTemplate: $useTemplate
+        );
+
+        if (! empty($result['ok'])) {
+            $call->update(['whatsapp_invite_sent' => true]);
+        }
+
+        return $result;
     }
 
     /**

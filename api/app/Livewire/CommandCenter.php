@@ -5,6 +5,8 @@ namespace App\Livewire;
 use App\Models\AiSetting;
 use App\Models\CallLog;
 use App\Models\Contact;
+use App\Models\CrmClient;
+use App\Models\Lead;
 use App\Models\VoiceAgent;
 use App\Support\IndianLanguages;
 use Illuminate\Support\Facades\Auth;
@@ -56,10 +58,14 @@ class CommandCenter extends Component
         $digits = preg_replace('/\D+/', '', $this->phone_number);
         $short = strlen($digits) > 10 ? substr($digits, -10) : $digits;
         $contact = $short !== '' ? Contact::query()->where('phone', 'like', "%{$short}")->first() : null;
+        $lead = $short !== '' ? Lead::query()->where('phone', 'like', "%{$short}")->first() : null;
+        $client = $short !== '' ? CrmClient::query()->where('phone', 'like', "%{$short}")->first() : null;
 
         CallLog::query()->create([
             'voice_agent_id' => $this->voice_agent_id,
             'contact_id' => $contact?->id,
+            'lead_id' => $lead?->id,
+            'crm_client_id' => $client?->id,
             'initiated_by' => Auth::id(),
             'direction' => 'outbound',
             'workflow_type' => $agent?->workflow_type ?? 'general',
@@ -112,6 +118,8 @@ class CommandCenter extends Component
                 'completed_calls' => CallLog::where('status', 'completed')->count(),
                 'active_agents' => VoiceAgent::where('is_active', true)->count(),
                 'total_contacts' => Contact::count(),
+                'total_leads' => Lead::count(),
+                'total_clients' => CrmClient::count(),
             ],
         ]);
     }

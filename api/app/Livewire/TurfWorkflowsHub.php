@@ -4,6 +4,8 @@ namespace App\Livewire;
 
 use App\Models\CallLog;
 use App\Models\Contact;
+use App\Models\CrmClient;
+use App\Models\Lead;
 use App\Models\VoiceAgent;
 use App\Services\TurfPlatformService;
 use App\Support\IndianLanguages;
@@ -63,9 +65,24 @@ class TurfWorkflowsHub extends Component
             ]
         );
 
+        $client = CrmClient::query()->updateOrCreate(
+            ['phone' => $contact->phone],
+            [
+                'contact_id' => $contact->id,
+                'name' => $contact->name,
+                'company_name' => trim($this->onb_turf_hint) ?: "{$contact->name} Turf",
+                'plan_tier' => '30-Day Free Trial',
+                'account_status' => 'onboarding',
+                'preferred_language' => $this->onb_language,
+                'notes' => $contact->context_notes,
+                'onboarded_at' => now(),
+            ]
+        );
+
         CallLog::query()->create([
             'voice_agent_id' => $agent->id,
             'contact_id' => $contact->id,
+            'crm_client_id' => $client->id,
             'initiated_by' => Auth::id(),
             'direction' => 'outbound',
             'workflow_type' => 'onboarding',
@@ -125,9 +142,23 @@ class TurfWorkflowsHub extends Component
                 ]
             );
 
+            $lead = Lead::query()->updateOrCreate(
+                ['phone' => $contact->phone],
+                [
+                    'contact_id' => $contact->id,
+                    'name' => $contact->name,
+                    'business_name' => $cNotes ?: null,
+                    'source' => 'Turf Marketing Hub',
+                    'preferred_language' => $this->campaign_language,
+                    'stage' => 'new',
+                    'notes' => $contact->context_notes,
+                ]
+            );
+
             CallLog::query()->create([
                 'voice_agent_id' => $agent->id,
                 'contact_id' => $contact->id,
+                'lead_id' => $lead->id,
                 'initiated_by' => Auth::id(),
                 'direction' => 'outbound',
                 'workflow_type' => 'marketing',

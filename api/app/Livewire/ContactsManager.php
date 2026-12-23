@@ -5,7 +5,9 @@ namespace App\Livewire;
 use App\Models\AiSetting;
 use App\Models\CallLog;
 use App\Models\Contact;
+use App\Models\CrmClient;
 use App\Models\GoogleAccount;
+use App\Models\Lead;
 use App\Models\VoiceAgent;
 use App\Services\GoogleContactsService;
 use App\Support\IndianLanguages;
@@ -289,6 +291,44 @@ class ContactsManager extends Component
         $this->redirect(route('dashboard'), navigate: true);
     }
 
+    public function promoteToLead(int $contactId): void
+    {
+        $contact = Contact::findOrFail($contactId);
+        Lead::query()->updateOrCreate(
+            ['phone' => $contact->phone],
+            [
+                'contact_id' => $contact->id,
+                'name' => $contact->name,
+                'email' => $contact->email,
+                'business_name' => $contact->company,
+                'source' => $contact->googleAccount ? ('Google: '.$contact->googleAccount->email) : 'Contacts Directory',
+                'preferred_language' => $contact->preferred_language,
+                'notes' => $contact->context_notes,
+            ]
+        );
+        session()->flash('msg', "Added '{$contact->name}' to Leads Pipeline!");
+    }
+
+    public function promoteToClient(int $contactId): void
+    {
+        $contact = Contact::findOrFail($contactId);
+        CrmClient::query()->updateOrCreate(
+            ['phone' => $contact->phone],
+            [
+                'contact_id' => $contact->id,
+                'name' => $contact->name,
+                'email' => $contact->email,
+                'company_name' => $contact->company ?: "{$contact->name} Turf",
+                'preferred_language' => $contact->preferred_language,
+                'notes' => $contact->context_notes,
+                'plan_tier' => '30-Day Free Trial',
+                'account_status' => 'active',
+                'onboarded_at' => now(),
+            ]
+        );
+        session()->flash('msg', "Added '{$contact->name}' to CRM Clients!");
+    }
+
     public function deleteContact(int $id): void
     {
         Contact::whereKey($id)->delete();
@@ -296,7 +336,7 @@ class ContactsManager extends Component
 
     public function render(GoogleContactsService $google)
     {
-        $contacts = Contact::with('googleAccount')
+        $contacts = Contact::with(['googleAccount', 'lead:id,contact_id,stage', 'crmClient:id,contact_id,account_status'])
             ->when($this->accountFilter === 'manual', fn ($q) => $q->whereNull('google_account_id'))
             ->when(is_numeric($this->accountFilter), fn ($q) => $q->where('google_account_id', (int) $this->accountFilter))
             ->when($this->search !== '', function ($q) {

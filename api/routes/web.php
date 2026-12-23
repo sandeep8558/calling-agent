@@ -9,6 +9,8 @@ use App\Livewire\BrowserStudio;
 use App\Livewire\CallLogsManager;
 use App\Livewire\CommandCenter;
 use App\Livewire\ContactsManager;
+use App\Livewire\CrmClientsManager;
+use App\Livewire\LeadsManager;
 use App\Livewire\SettingsManager;
 use App\Livewire\TurfWorkflowsHub;
 use Illuminate\Support\Facades\Route;
@@ -21,6 +23,8 @@ Route::middleware(['auth'])->group(function () {
     Route::get('/turf-workflows', TurfWorkflowsHub::class)->name('turf.workflows');
     Route::get('/agents', AgentsManager::class)->name('agents');
     Route::get('/contacts', ContactsManager::class)->name('contacts');
+    Route::get('/leads', LeadsManager::class)->name('leads');
+    Route::get('/clients', CrmClientsManager::class)->name('clients');
     Route::get('/calls', CallLogsManager::class)->name('calls');
     Route::get('/studio', BrowserStudio::class)->name('studio');
     Route::get('/settings', SettingsManager::class)->name('settings');

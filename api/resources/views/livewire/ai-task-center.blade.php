@@ -57,7 +57,7 @@
 
                 <details class="group rounded-2xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800 p-4">
                     <summary class="cursor-pointer text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center justify-between">
-                        <span>Optional: Target Connected Google Accounts, Saved CRM Contacts, or Paste Numbers</span>
+                        <span>Optional: Target Google Accounts, Contacts, Sales Leads, CRM Clients, or Paste Numbers</span>
                         <span class="text-indigo-600 dark:text-indigo-400">Expand ▾</span>
                     </summary>
 
@@ -77,23 +77,50 @@
                         </div>
                     @endif
 
-                    <div class="mt-4 grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div class="mt-4 grid grid-cols-1 lg:grid-cols-4 gap-4">
                         <div>
-                            <div class="text-xs font-semibold text-slate-600 dark:text-slate-400 mb-2">Select Saved CRM Contacts</div>
+                            <div class="text-xs font-semibold text-slate-600 dark:text-slate-400 mb-2">Contacts ({{ $contacts->count() }})</div>
                             <div class="max-h-36 overflow-y-auto space-y-1.5 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                                 @foreach ($contacts as $c)
-                                    <label class="flex items-center gap-2.5 text-xs cursor-pointer">
+                                    <label class="flex items-center gap-2 text-xs cursor-pointer">
                                         <input type="checkbox" wire:model="selected_contact_ids" value="{{ $c->id }}" class="rounded border-slate-300 text-indigo-600">
-                                        <span class="font-semibold text-slate-800 dark:text-slate-200">{{ $c->name }}</span>
-                                        <span class="font-mono text-slate-500">({{ $c->phone }})</span>
+                                        <span class="font-semibold text-slate-800 dark:text-slate-200 truncate">{{ $c->name }}</span>
                                     </label>
                                 @endforeach
                             </div>
                         </div>
 
                         <div>
-                            <div class="text-xs font-semibold text-slate-600 dark:text-slate-400 mb-2">Or Paste Extra Recipients (<code>Name, Mobile, Note</code>)</div>
-                            <textarea wire:model="extra_targets_csv" rows="4" class="block w-full rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-900 font-mono text-xs" placeholder="GreenTurf Arena, 9876543210, Kalyan West&#10;SkyBox Cricket, 9123456780, Thane"></textarea>
+                            <div class="text-xs font-semibold text-amber-600 dark:text-amber-400 mb-2">Sales Leads ({{ $leads->count() }})</div>
+                            <div class="max-h-36 overflow-y-auto space-y-1.5 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                                @forelse ($leads as $ld)
+                                    <label class="flex items-center gap-2 text-xs cursor-pointer">
+                                        <input type="checkbox" wire:model="selected_lead_ids" value="{{ $ld->id }}" class="rounded border-slate-300 text-amber-600">
+                                        <span class="font-semibold text-slate-800 dark:text-slate-200 truncate">{{ $ld->business_name ?: $ld->name }}</span>
+                                    </label>
+                                @empty
+                                    <div class="text-[11px] text-slate-400 py-2">No leads saved yet.</div>
+                                @endforelse
+                            </div>
+                        </div>
+
+                        <div>
+                            <div class="text-xs font-semibold text-indigo-600 dark:text-indigo-400 mb-2">CRM Clients ({{ $clients->count() }})</div>
+                            <div class="max-h-36 overflow-y-auto space-y-1.5 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                                @forelse ($clients as $cl)
+                                    <label class="flex items-center gap-2 text-xs cursor-pointer">
+                                        <input type="checkbox" wire:model="selected_client_ids" value="{{ $cl->id }}" class="rounded border-slate-300 text-indigo-600">
+                                        <span class="font-semibold text-slate-800 dark:text-slate-200 truncate">{{ $cl->company_name ?: $cl->name }}</span>
+                                    </label>
+                                @empty
+                                    <div class="text-[11px] text-slate-400 py-2">No CRM clients yet.</div>
+                                @endforelse
+                            </div>
+                        </div>
+
+                        <div>
+                            <div class="text-xs font-semibold text-slate-600 dark:text-slate-400 mb-2">Or Paste Extra (<code>Name, Mobile</code>)</div>
+                            <textarea wire:model="extra_targets_csv" rows="4" class="block w-full rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-900 font-mono text-xs" placeholder="GreenTurf Arena, 9876543210, Kalyan&#10;SkyBox Cricket, 9123456780, Thane"></textarea>
                         </div>
                     </div>
                 </details>

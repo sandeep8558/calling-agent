@@ -6,6 +6,8 @@ use App\Http\Controllers\Controller;
 use App\Models\AiSetting;
 use App\Models\CallLog;
 use App\Models\Contact;
+use App\Models\CrmClient;
+use App\Models\Lead;
 use App\Models\VoiceAgent;
 use App\Services\AiTaskPlannerService;
 use App\Services\TurfPlatformService;
@@ -198,6 +200,82 @@ class BridgeController extends Controller
                 'status' => $callLog->outcome === 'interested' ? 'interested' : 'contacted',
                 'last_called_at' => now(),
             ]);
+        }
+
+        // Sync call outcome into Leads Pipeline and CRM Clients automatically
+        if ($callLog->status === 'completed' && $callLog->answered_at) {
+            $extracted = is_array($callLog->extracted_data) ? $callLog->extracted_data : [];
+
+            if ($callLog->workflow_type === 'marketing' || $callLog->lead_id) {
+                $stage = match ($callLog->outcome) {
+                    'interested' => 'interested',
+                    'callback_requested' => 'callback_scheduled',
+                    'not_interested' => 'lost',
+                    default => 'attempted',
+                };
+                $lead = $callLog->lead ?: Lead::query()->where('phone', $callLog->phone_number)->first();
+                if ($lead) {
+                    $lead->update([
+                        'stage' => $lead->stage === 'converted' ? 'converted' : $stage,
+                        'business_name' => $extracted['turf_name'] ?? $lead->business_name,
+                        'city' => $extracted['city'] ?? $lead->city,
+                        'notes' => $callLog->summary ?: $lead->notes,
+                        'last_called_at' => now(),
+                    ]);
+                } elseif (in_array($callLog->outcome, ['interested', 'callback_requested'], true)) {
+                    $newLead = Lead::query()->create([
+                        'contact_id' => $callLog->contact_id,
+                        'name' => $extracted['owner_name'] ?? $callLog->contact_name ?: 'Marketing Lead',
+                        'phone' => $callLog->phone_number,
+                        'business_name' => $extracted['turf_name'] ?? null,
+                        'city' => $extracted['city'] ?? null,
+                        'source' => 'Outbound AI Call',
+                        'preferred_language' => $callLog->language,
+                        'stage' => $stage,
+                        'notes' => $callLog->summary,
+                        'last_called_at' => now(),
+                    ]);
+                    $callLog->update(['lead_id' => $newLead->id]);
+                }
+            }
+
+            if ($callLog->workflow_type === 'onboarding' && (! empty($extracted['turf_name']) || ! empty($extracted['weekday_price']) || $callLog->crm_client_id)) {
+                $client = $callLog->crmClient ?: CrmClient::query()->where('phone', $callLog->phone_number)->first();
+                $turfDetails = array_filter([
+                    'sports' => $extracted['sports'] ?? null,
+                    'surface_type' => $extracted['surface_type'] ?? null,
+                    'operating_hours' => $extracted['operating_hours'] ?? null,
+                    'weekday_price' => $extracted['weekday_price'] ?? null,
+                    'weekend_price' => $extracted['weekend_price'] ?? null,
+                ]);
+
+                if ($client) {
+                    $client->update([
+                        'company_name' => $extracted['turf_name'] ?? $client->company_name,
+                        'city' => $extracted['city'] ?? $client->city,
+                        'turf_details' => array_merge($client->turf_details ?? [], $turfDetails),
+                        'notes' => $callLog->summary ?: $client->notes,
+                        'last_called_at' => now(),
+                    ]);
+                } else {
+                    $newClient = CrmClient::query()->create([
+                        'contact_id' => $callLog->contact_id,
+                        'lead_id' => $callLog->lead_id,
+                        'name' => $extracted['owner_name'] ?? $callLog->contact_name ?: 'Turf Partner',
+                        'phone' => $callLog->phone_number,
+                        'company_name' => $extracted['turf_name'] ?? null,
+                        'city' => $extracted['city'] ?? null,
+                        'plan_tier' => '30-Day Free Trial',
+                        'account_status' => 'onboarding',
+                        'preferred_language' => $callLog->language,
+                        'turf_details' => $turfDetails,
+                        'notes' => $callLog->summary,
+                        'onboarded_at' => now(),
+                        'last_called_at' => now(),
+                    ]);
+                    $callLog->update(['crm_client_id' => $newClient->id]);
+                }
+            }
         }
 
         // Post-call automatic turf.infoleena.com WhatsApp Bot & crm.infoleena.com Lead Sync

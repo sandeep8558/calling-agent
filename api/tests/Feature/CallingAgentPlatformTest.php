@@ -87,7 +87,7 @@ class CallingAgentPlatformTest extends TestCase
         $this->seed();
         $user = User::firstOrFail();
 
-        foreach (['/dashboard', '/tasks', '/turf-workflows', '/agents', '/contacts', '/calls', '/studio', '/settings', '/git-info'] as $uri) {
+        foreach (['/dashboard', '/tasks', '/turf-workflows', '/agents', '/contacts', '/leads', '/clients', '/calls', '/studio', '/settings', '/git-info'] as $uri) {
             $this->actingAs($user)->get($uri)->assertOk();
         }
     }
@@ -349,5 +349,112 @@ class CallingAgentPlatformTest extends TestCase
             ->postJson('/api/bridge/heartbeat', ['modem_connected' => true]);
 
         $hb->assertOk()->assertJsonPath('next_outbound_call.language', 'Marathi (मराठी)');
+    }
+
+    public function test_separate_contacts_leads_and_crm_clients_lifecycle_and_post_call_sync(): void
+    {
+        Http::fake([
+            'https://turf.infoleena.com/*' => Http::response(['ok' => true, 'session_id' => 11], 200),
+            'https://crm.infoleena.com/*' => Http::response(['ok' => true], 200),
+            'https://generativelanguage.googleapis.com/*' => Http::response([
+                'candidates' => [[
+                    'content' => ['parts' => [[
+                        'text' => json_encode([
+                            'title' => 'Follow up on Sales Leads',
+                            'workflow_type' => 'marketing',
+                            'targets' => [],
+                        ]),
+                    ]]],
+                ]],
+            ], 200),
+        ]);
+
+        $this->seed();
+        $user = User::where('mobile', '9664588677')->firstOrFail();
+        $setting = AiSetting::current();
+
+        // 1. Create a pure Contact, promote to Lead, then convert Lead -> CRM Client
+        $contact = \App\Models\Contact::create([
+            'name' => 'Ajay Kulkarni',
+            'phone' => '9833001122',
+            'company' => 'Kalyan Turf Club',
+            'preferred_language' => 'Marathi (मराठी)',
+            'context_notes' => 'Has 3 box cricket pitches in Kalyan.',
+        ]);
+
+        \Livewire\Livewire::actingAs($user)
+            ->test(\App\Livewire\ContactsManager::class)
+            ->call('promoteToLead', $contact->id);
+
+        $lead = \App\Models\Lead::where('phone', '9833001122')->firstOrFail();
+        $this->assertSame($contact->id, $lead->contact_id);
+        $this->assertSame('Kalyan Turf Club', $lead->business_name);
+        $this->assertSame('new', $lead->stage);
+
+        \Livewire\Livewire::actingAs($user)
+            ->test(\App\Livewire\LeadsManager::class)
+            ->call('convertLeadToClient', $lead->id);
+
+        $lead->refresh();
+        $this->assertSame('converted', $lead->stage);
+        $this->assertNotNull($lead->converted_client_id);
+
+        $client = \App\Models\CrmClient::findOrFail($lead->converted_client_id);
+        $this->assertSame('Kalyan Turf Club', $client->company_name);
+        $this->assertSame('30-Day Free Trial', $client->plan_tier);
+
+        // 2. Post-call sync from BridgeController creates/updates Lead on marketing call and CrmClient on onboarding call
+        $marketingAgent = VoiceAgent::where('workflow_type', 'marketing')->firstOrFail();
+        $mktCall = CallLog::create([
+            'voice_agent_id' => $marketingAgent->id,
+            'direction' => 'outbound',
+            'workflow_type' => 'marketing',
+            'phone_number' => '9811223344',
+            'contact_name' => 'Nikhil Patil',
+            'status' => 'in_progress',
+        ]);
+
+        $this->withHeaders(['X-Bridge-Token' => $setting->bridge_token])
+            ->postJson("/api/bridge/calls/{$mktCall->id}/event", [
+                'status' => 'completed',
+                'answered' => true,
+                'duration_seconds' => 38,
+                'outcome' => 'interested',
+                'summary' => 'Interested in 30-day free trial for Navi Mumbai arena.',
+                'extracted_data' => [
+                    'owner_name' => 'Nikhil Patil',
+                    'turf_name' => 'Nerul Kickoff Turf',
+                    'city' => 'Navi Mumbai',
+                ],
+            ])->assertOk();
+
+        $this->assertDatabaseHas('leads', [
+            'phone' => '9811223344',
+            'business_name' => 'Nerul Kickoff Turf',
+            'stage' => 'interested',
+        ]);
+
+        // 3. AI Task Planner can target specific Leads and CRM Clients directly
+        $newLead = \App\Models\Lead::where('phone', '9811223344')->firstOrFail();
+        $planner = app(\App\Services\AiTaskPlannerService::class);
+        $task = $planner->createPlan(
+            taskPrompt: 'Call selected leads and active clients to share weekend tournament feature update.',
+            userId: $user->id,
+            selectedLeadIds: [$newLead->id],
+            selectedClientIds: [$client->id]
+        );
+        $this->assertSame(2, $task->total_calls);
+
+        $executed = $planner->executeTask($task);
+        $this->assertDatabaseHas('call_logs', [
+            'ai_task_id' => $executed->id,
+            'lead_id' => $newLead->id,
+            'phone_number' => '9811223344',
+        ]);
+        $this->assertDatabaseHas('call_logs', [
+            'ai_task_id' => $executed->id,
+            'crm_client_id' => $client->id,
+            'phone_number' => '9833001122',
+        ]);
     }
 }
