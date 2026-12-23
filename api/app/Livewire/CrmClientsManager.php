@@ -2,11 +2,13 @@
 
 namespace App\Livewire;
 
+use App\Models\AiSetting;
 use App\Models\CallLog;
 use App\Models\Contact;
 use App\Models\CrmClient;
 use App\Models\Lead;
 use App\Models\VoiceAgent;
+use App\Services\InfoleenaCrmService;
 use App\Services\TurfPlatformService;
 use App\Support\IndianLanguages;
 use Illuminate\Support\Facades\Auth;
@@ -17,11 +19,19 @@ use Livewire\Component;
 class CrmClientsManager extends Component
 {
     public string $search = '';
-    public string $statusFilter = '';
-    public string $planFilter = '';
+    public string $bandFilter = '';
+    public string $sourceFilter = '';
+    public string $crmStatusFilter = '';
     public bool $showForm = false;
+    public bool $showCrmConnect = false;
     public ?int $editingId = null;
 
+    // crm.infoleena.com API Connection Fields
+    public string $crm_base_url = 'https://crm.infoleena.com';
+    public string $crm_api_login = '';
+    public string $crm_api_password = '';
+
+    // Client CRUD fields
     public string $name = '';
     public string $phone = '';
     public string $email = '';
@@ -40,11 +50,46 @@ class CrmClientsManager extends Component
 
     public ?int $selectedAgentId = null;
 
-    public function mount(): void
+    public function mount(InfoleenaCrmService $crm): void
     {
+        $setting = AiSetting::current();
+        $this->crm_base_url = (string) ($setting->crm_base_url ?: config('services.crm.base_url') ?: 'https://crm.infoleena.com');
+        $this->crm_api_login = (string) ($setting->crm_api_login ?: config('services.crm.login') ?: 'sandeep198558@gmail.com');
+        $this->showCrmConnect = ! $crm->isConfigured();
+
         $this->selectedAgentId = VoiceAgent::query()->where('workflow_type', 'onboarding')->where('is_active', true)->value('id')
             ?? VoiceAgent::query()->where('is_default', true)->value('id')
             ?? VoiceAgent::query()->value('id');
+    }
+
+    public function connectAndSyncCrm(InfoleenaCrmService $crm): void
+    {
+        $this->validate([
+            'crm_base_url' => ['required', 'url', 'max:255'],
+            'crm_api_login' => ['required', 'string', 'max:255'],
+            'crm_api_password' => ['required', 'string', 'max:255'],
+        ]);
+
+        try {
+            $crm->authenticate($this->crm_api_login, $this->crm_api_password, $this->crm_base_url);
+            $stats = $crm->syncClients();
+            $this->crm_api_password = '';
+            $this->showCrmConnect = false;
+            session()->flash('msg', "Connected to {$this->crm_base_url} and synced {$stats['total_remote']} CRM clients ({$stats['created']} new, {$stats['updated']} updated)!");
+        } catch (\Throwable $e) {
+            session()->flash('err', 'CRM connection error: '.$e->getMessage());
+        }
+    }
+
+    public function syncFromCrmNow(InfoleenaCrmService $crm): void
+    {
+        try {
+            $stats = $crm->syncClients();
+            session()->flash('msg', "Synced {$stats['total_remote']} clients from crm.infoleena.com ({$stats['created']} new, {$stats['updated']} updated).");
+        } catch (\Throwable $e) {
+            $this->showCrmConnect = true;
+            session()->flash('err', $e->getMessage());
+        }
     }
 
     public function openCreate(): void
@@ -130,7 +175,7 @@ class CrmClientsManager extends Component
             'name' => trim($validated['name']),
             'phone' => trim($validated['phone']),
             'email' => $validated['email'] ?: null,
-            'company_name' => trim((string) $validated['company_name']) ?: (trim($validated['name']).' Turf'),
+            'company_name' => trim((string) $validated['company_name']) ?: trim($validated['name']),
             'city' => $validated['city'] ?: null,
             'plan_tier' => $validated['plan_tier'],
             'account_status' => $validated['account_status'],
@@ -183,11 +228,19 @@ class CrmClientsManager extends Component
         $agent = VoiceAgent::find($agentId);
 
         $details = is_array($client->turf_details) ? $client->turf_details : [];
+        $cats = is_array($client->crm_categories) && ! empty($client->crm_categories)
+            ? implode(', ', $client->crm_categories)
+            : null;
+
         $contextParts = array_filter([
-            "CRM Client Venue: ".($client->company_name ?: $client->name),
+            $client->external_crm_id ? "crm.infoleena.com Client #{$client->external_crm_id}" : null,
+            'Client / Venue: '.($client->company_name ?: $client->name),
             $client->city ? "City: {$client->city}" : null,
+            $cats ? "CRM Categories: {$cats}" : null,
+            $client->crm_status ? "CRM Status: {$client->crm_status}" : null,
+            $client->crm_source ? "Lead Source: {$client->crm_source}" : null,
+            "CRM Score: {$client->conversion_band} (Rating {$client->interest_rating}/9, Score {$client->conversion_score}/9)",
             "Plan: {$client->plan_tier}",
-            "Account Status: ".(CrmClient::STATUSES[$client->account_status] ?? $client->account_status),
             ! empty($details['sports']) ? "Sports: {$details['sports']}" : null,
             ! empty($details['weekday_price']) ? "Weekday Rate: {$details['weekday_price']}" : null,
             ! empty($details['weekend_price']) ? "Weekend Rate: {$details['weekend_price']}" : null,
@@ -219,7 +272,7 @@ class CrmClientsManager extends Component
     {
         $client = CrmClient::findOrFail($clientId);
         $res = $turfPlatform->sendDirectWhatsAppInvite(
-            rawPhone: $client->phone,
+            rawPhone: $client->whatsapp_number ?: $client->phone,
             ownerName: $client->name,
             language: (string) ($client->preferred_language ?? '')
         );
@@ -236,11 +289,14 @@ class CrmClientsManager extends Component
         CrmClient::whereKey($clientId)->delete();
     }
 
-    public function render()
+    public function render(InfoleenaCrmService $crm)
     {
+        $setting = AiSetting::current();
+
         $clients = CrmClient::query()
-            ->when($this->statusFilter !== '', fn ($q) => $q->where('account_status', $this->statusFilter))
-            ->when($this->planFilter !== '', fn ($q) => $q->where('plan_tier', $this->planFilter))
+            ->when($this->bandFilter !== '', fn ($q) => $q->where('conversion_band', $this->bandFilter))
+            ->when($this->sourceFilter !== '', fn ($q) => $q->where('crm_source', $this->sourceFilter))
+            ->when($this->crmStatusFilter !== '', fn ($q) => $q->where('crm_status', $this->crmStatusFilter))
             ->when($this->search !== '', function ($q) {
                 $s = "%{$this->search}%";
                 $q->where(fn ($sub) => $sub
@@ -248,22 +304,44 @@ class CrmClientsManager extends Component
                     ->orWhere('company_name', 'like', $s)
                     ->orWhere('phone', 'like', $s)
                     ->orWhere('city', 'like', $s)
-                    ->orWhere('email', 'like', $s));
+                    ->orWhere('notes', 'like', $s)
+                    ->orWhere('external_crm_id', 'like', $s));
             })
-            ->latest()
+            ->orderByRaw('external_crm_id IS NULL ASC, external_crm_id DESC, id DESC')
             ->get();
+
+        $distinctSources = CrmClient::query()
+            ->whereNotNull('crm_source')
+            ->where('crm_source', '!=', '')
+            ->distinct()
+            ->orderBy('crm_source')
+            ->pluck('crm_source')
+            ->all();
+
+        $distinctCrmStatuses = CrmClient::query()
+            ->whereNotNull('crm_status')
+            ->where('crm_status', '!=', '')
+            ->distinct()
+            ->orderBy('crm_status')
+            ->pluck('crm_status')
+            ->all();
 
         return view('livewire.crm-clients-manager', [
             'clients' => $clients,
+            'setting' => $setting,
+            'crmConfigured' => $crm->isConfigured(),
             'statuses' => CrmClient::STATUSES,
             'plans' => CrmClient::PLANS,
+            'distinctSources' => $distinctSources,
+            'distinctCrmStatuses' => $distinctCrmStatuses,
             'agents' => VoiceAgent::query()->where('is_active', true)->get(),
             'languageOptions' => IndianLanguages::options(),
             'kpis' => [
                 'total' => CrmClient::count(),
-                'active' => CrmClient::where('account_status', 'active')->count(),
-                'onboarding' => CrmClient::where('account_status', 'onboarding')->count(),
-                'trial' => CrmClient::where('plan_tier', '30-Day Free Trial')->count(),
+                'synced_crm' => CrmClient::whereNotNull('external_crm_id')->count(),
+                'warm_or_hot' => CrmClient::whereIn('conversion_band', ['Hot', 'Warm'])->count(),
+                'fb_leads' => CrmClient::where('crm_source', 'Facebook Lead Ads')->count(),
+                'gmaps_or_platform' => CrmClient::whereIn('crm_source', ['Google Maps', 'TurfBooking Platform'])->count(),
             ],
         ]);
     }

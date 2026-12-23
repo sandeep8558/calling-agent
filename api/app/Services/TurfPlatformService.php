@@ -156,6 +156,11 @@ class TurfPlatformService
      */
     public function syncCallToCrm(CallLog $call): bool
     {
+        // If this call matches an existing synced crm.infoleena.com Client, log directly to /api/clients/{id}/communications
+        if (app(InfoleenaCrmService::class)->logCallCommunication($call)) {
+            return true;
+        }
+
         $setting = AiSetting::current();
         $crmUrl = trim((string) ($setting->crm_intake_url ?: 'https://crm.infoleena.com/api/webhooks/lead-intake'));
         $webhookKey = trim((string) ($setting->turf_webhook_key ?: 'lits_crm_intake_2026'));
@@ -203,6 +208,9 @@ class TurfPlatformService
 
             if ($resp->successful()) {
                 $call->update(['crm_synced' => true]);
+                if (($extId = (int) $resp->json('client_id')) > 0 && $call->crmClient && ! $call->crmClient->external_crm_id) {
+                    $call->crmClient->update(['external_crm_id' => $extId, 'crm_synced_at' => now()]);
+                }
 
                 return true;
             }

@@ -21,4 +21,11 @@ return [
         'redirect' => env('GOOGLE_REDIRECT_URI'),
     ],
 
+    'crm' => [
+        'base_url' => env('CRM_API_URL', 'https://crm.infoleena.com'),
+        'login' => env('CRM_API_LOGIN'),
+        'password' => env('CRM_API_PASSWORD'),
+        'token' => env('CRM_API_TOKEN'),
+    ],
+
 ];

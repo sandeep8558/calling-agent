@@ -20,7 +20,11 @@ class AiSetting extends Model
         'listen_seconds',
         'max_turns',
         'turf_api_base_url',
+        'crm_base_url',
         'crm_intake_url',
+        'crm_api_login',
+        'crm_api_token',
+        'crm_last_synced_at',
         'turf_webhook_key',
         'google_client_id',
         'google_client_secret',
@@ -56,6 +60,7 @@ class AiSetting extends Model
             'modem_sinr' => 'integer',
             'modem_volte_ready' => 'boolean',
             'last_heartbeat_at' => 'datetime',
+            'crm_last_synced_at' => 'datetime',
         ];
     }
 

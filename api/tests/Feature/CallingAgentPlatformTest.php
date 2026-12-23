@@ -457,4 +457,109 @@ class CallingAgentPlatformTest extends TestCase
             'phone_number' => '9833001122',
         ]);
     }
+
+    public function test_infoleena_crm_syncs_remote_clients_and_logs_completed_voice_calls(): void
+    {
+        Http::fake([
+            'https://crm.infoleena.com/api/login' => Http::response([
+                'status' => true,
+                'token' => 'crm_sanctum_tok_live',
+            ], 200),
+            'https://crm.infoleena.com/api/clients/23/communications' => Http::response([
+                'status' => true,
+                'client_scores' => [
+                    'interest_rating' => 9,
+                    'conversion_score' => 8,
+                    'conversion_band' => 'Hot',
+                ],
+            ], 201),
+            'https://crm.infoleena.com/api/clients*' => Http::response([
+                'status' => true,
+                'clients' => [
+                    'current_page' => 1,
+                    'last_page' => 1,
+                    'total' => 2,
+                    'data' => [
+                        [
+                            'id' => 23,
+                            'name' => 'AURA - BY : JIVAN JYOTI',
+                            'company' => null,
+                            'mobile' => '6378265741',
+                            'whatsapp_number' => '6378265741',
+                            'city' => 'Ghatol',
+                            'interest_rating' => 8,
+                            'conversion_score' => 6,
+                            'conversion_band' => 'Warm',
+                            'notes' => 'Owns sports turf venue',
+                            'categories' => [['name' => 'Turf Booking']],
+                            'status' => ['name' => 'New', 'slug' => 'new', 'segment_type' => 'open'],
+                            'source' => ['name' => 'Facebook Lead Ads'],
+                        ],
+                        [
+                            'id' => 21,
+                            'name' => 'Swapnil Rawool Cricket Academy Center 2',
+                            'company' => 'Swapnil Rawool Cricket Academy Center 2',
+                            'mobile' => '09922604703',
+                            'interest_rating' => 0,
+                            'conversion_score' => 0,
+                            'conversion_band' => 'Cold',
+                            'categories' => [['name' => 'Turf Booking']],
+                            'status' => ['name' => 'New', 'slug' => 'new', 'segment_type' => 'open'],
+                            'source' => ['name' => 'Google Maps'],
+                        ],
+                    ],
+                ],
+            ], 200),
+            'https://turf.infoleena.com/*' => Http::response(['ok' => true], 200),
+        ]);
+
+        $this->seed();
+        $setting = AiSetting::current();
+
+        $crmService = app(\App\Services\InfoleenaCrmService::class);
+        $crmService->authenticate('sandeep198558@gmail.com', 'password');
+        $stats = $crmService->syncClients(removeLocalUnsynced: true);
+
+        $this->assertSame(2, $stats['total_remote']);
+        $this->assertSame(2, \App\Models\CrmClient::count());
+        $this->assertDatabaseHas('crm_clients', [
+            'external_crm_id' => 23,
+            'phone' => '6378265741',
+            'crm_source' => 'Facebook Lead Ads',
+            'conversion_band' => 'Warm',
+        ]);
+        // Leading 0 normalized to clean 10-digit Indian mobile for VoLTE modem dialing
+        $this->assertDatabaseHas('crm_clients', [
+            'external_crm_id' => 21,
+            'phone' => '9922604703',
+            'crm_source' => 'Google Maps',
+        ]);
+
+        // Completing a voice call with CRM client #23 logs communication & updates Hot rating
+        $aura = \App\Models\CrmClient::where('external_crm_id', 23)->firstOrFail();
+        $agent = VoiceAgent::where('workflow_type', 'onboarding')->firstOrFail();
+        $call = CallLog::create([
+            'voice_agent_id' => $agent->id,
+            'crm_client_id' => $aura->id,
+            'direction' => 'outbound',
+            'workflow_type' => 'onboarding',
+            'phone_number' => '6378265741',
+            'contact_name' => $aura->name,
+            'status' => 'in_progress',
+        ]);
+
+        $this->withHeaders(['X-Bridge-Token' => $setting->bridge_token])
+            ->postJson("/api/bridge/calls/{$call->id}/event", [
+                'status' => 'completed',
+                'answered' => true,
+                'duration_seconds' => 47,
+                'outcome' => 'interested',
+                'summary' => 'Confirmed turf onboarding interest.',
+            ])->assertOk();
+
+        $aura->refresh();
+        $this->assertSame('Hot', $aura->conversion_band);
+        $this->assertSame(9, $aura->interest_rating);
+        $this->assertTrue($call->fresh()->crm_synced);
+    }
 }

@@ -93,27 +93,5 @@ class DatabaseSeeder extends Seeder
                 'notes' => '2 synthetic Box Cricket courts; interested in 30-day 0% commission trial & ₹999 Founder Offer.',
             ]
         );
-
-        CrmClient::query()->updateOrCreate(
-            ['phone' => '9664588677'],
-            [
-                'contact_id' => $sandeepContact->id,
-                'name' => 'Sandeep Rathod',
-                'email' => 'sandeep198558@gmail.com',
-                'company_name' => 'Dange Sports Turf',
-                'city' => 'Mumbai',
-                'plan_tier' => '30-Day Free Trial',
-                'account_status' => 'active',
-                'preferred_language' => 'Auto-Detect (All Indian Languages)',
-                'turf_details' => [
-                    'sports' => 'Box Cricket, 5v5 Football',
-                    'operating_hours' => '6 AM – 12 Midnight',
-                    'weekday_price' => '₹1,000',
-                    'weekend_price' => '₹1,200',
-                ],
-                'notes' => 'Flagship onboarded turf venue on turf.infoleena.com.',
-                'onboarded_at' => now(),
-            ]
-        );
     }
 }

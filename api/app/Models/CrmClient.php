@@ -25,28 +25,44 @@ class CrmClient extends Model
     ];
 
     protected $fillable = [
+        'external_crm_id',
         'contact_id',
         'lead_id',
         'name',
         'phone',
+        'whatsapp_number',
         'email',
         'company_name',
         'city',
         'plan_tier',
         'account_status',
+        'crm_status',
+        'crm_source',
+        'crm_categories',
+        'interest_rating',
+        'conversion_score',
+        'conversion_band',
         'preferred_language',
         'turf_details',
         'notes',
         'onboarded_at',
         'last_called_at',
+        'next_follow_up_at',
+        'crm_synced_at',
     ];
 
     protected function casts(): array
     {
         return [
+            'external_crm_id' => 'integer',
+            'crm_categories' => 'array',
+            'interest_rating' => 'integer',
+            'conversion_score' => 'integer',
             'turf_details' => 'array',
             'onboarded_at' => 'datetime',
             'last_called_at' => 'datetime',
+            'next_follow_up_at' => 'datetime',
+            'crm_synced_at' => 'datetime',
         ];
     }
 
