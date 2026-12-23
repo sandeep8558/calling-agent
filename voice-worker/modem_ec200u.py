@@ -97,7 +97,7 @@ class QuectelEC200UModem:
         self.claimed = False
         self.dev = None
 
-    def drain(self, timeout_ms: int = 80) -> str:
+    def drain(self, timeout_ms: int = 20) -> str:
         if not self.dev:
             return ""
         buf = b""
@@ -111,16 +111,17 @@ class QuectelEC200UModem:
                 break
         return buf.decode(errors="replace")
 
-    def send_at(self, cmd: str, wait: float = 0.15, max_wait: float = 2.5) -> str:
+    def send_at(self, cmd: str, wait: float = 0.015, max_wait: float = 2.0) -> str:
         if not self.dev:
             raise RuntimeError("Modem not connected")
-        self.drain(40)
+        self.drain(12)
         self.dev.write(EP_OUT, (cmd + "\r\n").encode("utf-8"), timeout=1000)
         t0 = time.time()
         out = ""
         while time.time() - t0 < max_wait:
-            time.sleep(wait)
-            out += self.drain(120)
+            if wait > 0:
+                time.sleep(min(wait, 0.03))
+            out += self.drain(25)
             if any(tok in out for tok in ("OK", "ERROR", "NO CARRIER", "BUSY", "NO ANSWER")):
                 break
         return out.strip()
@@ -285,19 +286,18 @@ class QuectelEC200UModem:
             pass
 
     def delete_ufs_file(self, fname: str):
-        self.send_at(f'AT+QFDEL="{fname}"', 0.1, 1.2)
-        self.send_at(f'AT+QFDEL="UFS:{fname}"', 0.1, 1.2)
+        self.send_at(f'AT+QFDEL="{fname}"', 0.01, 0.6)
 
     def upload_wav(self, fname: str, wav_bytes: bytes):
         self.delete_ufs_file(fname)
-        self.drain(40)
+        self.drain(12)
         self.dev.write(EP_OUT, f'AT+QFUPL="{fname}",{len(wav_bytes)},5\r\n'.encode("utf-8"), timeout=1000)
 
         resp = b""
         t0 = time.time()
-        while time.time() - t0 < 3.0:
+        while time.time() - t0 < 2.5:
             try:
-                resp += bytes(self.dev.read(EP_IN, 1024, timeout=100))
+                resp += bytes(self.dev.read(EP_IN, 1024, timeout=30))
                 if b"CONNECT" in resp or b"ERROR" in resp:
                     break
             except Exception:
@@ -305,17 +305,17 @@ class QuectelEC200UModem:
         if b"CONNECT" not in resp:
             raise RuntimeError(f"QFUPL failed for {fname}: {resp!r}")
 
-        # Critical 100ms mux switch settle so RIFF header byte 0 is preserved
-        time.sleep(0.10)
-        for i in range(0, len(wav_bytes), 4096):
-            self.dev.write(EP_OUT, wav_bytes[i : i + 4096], timeout=2500)
+        # Critical 90ms mux switch settle so RIFF header byte 0 is preserved
+        time.sleep(0.09)
+        for i in range(0, len(wav_bytes), 8192):
+            self.dev.write(EP_OUT, wav_bytes[i : i + 8192], timeout=2500)
 
         out = b""
         t1 = time.time()
-        while time.time() - t1 < 4.5:
+        while time.time() - t1 < 3.5:
             try:
-                out += bytes(self.dev.read(EP_IN, 2048, timeout=150))
-                if b"OK" in out or b"ERROR" in out:
+                out += bytes(self.dev.read(EP_IN, 2048, timeout=35))
+                if (b"+QFUPL:" in out and b"OK" in out) or b"ERROR" in out:
                     break
             except Exception:
                 pass
@@ -326,61 +326,63 @@ class QuectelEC200UModem:
 
     def play_wav_in_call(self, fname: str, duration: float, should_abort_fn=None) -> bool:
         """Plays UFS:<fname> into the active call uplink (ulmute=1 unmuted, dlmute=0)."""
-        resp = self.send_at(f'AT+QPSND=1,"UFS:{fname}",0,1,0', 0.15, 1.8)
+        resp = self.send_at(f'AT+QPSND=1,"UFS:{fname}",0,1,0', 0.015, 1.5)
         if "ERROR" in resp or "+QPSND: 0," in resp:
             return False
 
         t0 = time.time()
-        while time.time() - t0 < duration + 1.2:
+        while time.time() - t0 < duration + 1.0:
             if should_abort_fn and should_abort_fn():
-                self.send_at("AT+QPSND=0", 0.1, 0.8)
+                self.send_at("AT+QPSND=0", 0.02, 0.6)
                 return False
-            urc = self.drain(220)
+            urc = self.drain(45)
             if "+QPSND: 0" in urc or "NO CARRIER" in urc:
                 break
         return True
 
-    def record_caller_wav(self, duration: float = 4.8, fname: str = "rec.wav", should_abort_fn=None) -> Optional[bytes]:
+    def record_caller_wav(self, duration: float = 3.2, fname: str = "rec.wav", should_abort_fn=None) -> Optional[bytes]:
         """Records caller voice from active VoLTE call and downloads WAV bytes over USB 2.0."""
         self.delete_ufs_file(fname)
-        r = self.send_at(f'AT+QAUDRD=1,"{fname}",13,1', 0.15, 1.5)
+        r = self.send_at(f'AT+QAUDRD=1,"{fname}",13,1', 0.015, 1.2)
         if "OK" not in r or "ERROR" in r:
             return None
 
         t0 = time.time()
         aborted = False
-        while time.time() - t0 < duration:
+        while True:
+            rem = duration - (time.time() - t0)
+            if rem <= 0:
+                break
             if should_abort_fn and should_abort_fn():
                 aborted = True
                 break
-            urc = self.drain(200)
+            wait_ms = max(10, min(50, int(rem * 1000)))
+            urc = self.drain(wait_ms)
             if "NO CARRIER" in urc:
                 aborted = True
                 break
-            time.sleep(0.05)
 
-        self.send_at("AT+QAUDRD=0", 0.2, 1.5)
+        self.send_at("AT+QAUDRD=0", 0.02, 1.0)
         if aborted and self.get_active_call_state() != 0:
             return None
 
-        # Download UFS:rec.wav over USB bulk
-        self.drain(40)
+        # Download UFS:rec.wav over USB bulk with tight 40ms chunks
+        self.drain(12)
         self.dev.write(EP_OUT, f'AT+QFDWL="UFS:{fname}"\r\n'.encode("utf-8"), timeout=1000)
         raw = b""
         td = time.time()
-        while time.time() - td < 4.0:
+        while time.time() - td < 3.0:
             try:
-                chunk = bytes(self.dev.read(EP_IN, 16384, timeout=220))
+                chunk = bytes(self.dev.read(EP_IN, 16384, timeout=40))
                 if not chunk:
                     break
                 raw += chunk
                 if b"+QFDWL:" in raw and raw.rstrip().endswith(b"OK"):
                     break
             except Exception:
-                if b"+QFDWL:" in raw or b"ERROR" in raw:
+                if (b"+QFDWL:" in raw and b"OK" in raw) or b"ERROR" in raw:
                     break
 
-        self.delete_ufs_file(fname)
         if b"CONNECT" not in raw or b"+QFDWL:" not in raw:
             return None
 

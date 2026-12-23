@@ -7,6 +7,7 @@ use App\Models\AiTask;
 use App\Models\CallLog;
 use App\Models\Contact;
 use App\Models\VoiceAgent;
+use App\Support\IndianLanguages;
 use Illuminate\Support\Facades\Http;
 
 class AiTaskPlannerService
@@ -256,6 +257,9 @@ class AiTaskPlannerService
         }
 
         foreach ($targets as $target) {
+            $rememberedLang = IndianLanguages::canonicalize($target['language'] ?? null)
+                ?: IndianLanguages::recallForPhone((string) ($target['phone'] ?? ''));
+
             CallLog::query()->create([
                 'ai_task_id' => $task->id,
                 'voice_agent_id' => $task->voice_agent_id,
@@ -266,7 +270,7 @@ class AiTaskPlannerService
                 'workflow_type' => $task->workflow_type,
                 'phone_number' => $target['phone'],
                 'contact_name' => $target['name'] ?? null,
-                'language' => $target['language'] ?? 'Auto-Detect (All Indian Languages)',
+                'language' => $rememberedLang ?: ($target['language'] ?? 'Auto-Detect (All Indian Languages)'),
                 'context_notes' => trim("MISSION OBJECTIVE: {$task->title}\n".($target['context'] ?? '')),
                 'status' => 'queued',
                 'outcome' => 'ongoing',

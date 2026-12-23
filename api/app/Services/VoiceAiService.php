@@ -10,14 +10,12 @@ class VoiceAiService
 {
     protected array $fallbackModels = [
         'gemini-3.1-flash-lite',
-        'gemini-3.5-flash-lite',
         'gemini-flash-lite-latest',
-        'gemini-3.8-flash',
+        'gemini-3.5-flash-lite',
     ];
 
     protected array $ttsModels = [
-        'gemini-3.8-flash-lite-tts',
-        'gemini-3.8-flash-tts',
+        'gemini-3.1-flash-tts-preview',
         'gemini-2.5-flash-preview-tts',
     ];
 
@@ -81,29 +79,35 @@ class VoiceAiService
 
         $targetLanguage = trim((string) ($languageOverride ?: $agent->language ?: 'Auto-Detect (All Indian Languages)'));
         $isAuto = str_contains(strtolower($targetLanguage), 'auto-detect');
+        $canonicalLocked = (! $isAuto && $targetLanguage !== '') ? \App\Support\IndianLanguages::canonicalize($targetLanguage) : null;
 
-        $languageRule = 'EVERY AGENT ON THIS PLATFORM IS 100% OMNILINGUAL ACROSS ALL INDIAN LANGUAGES (Hindi, Hinglish, Indian English, Marathi, Gujarati, Bengali, Tamil, Telugu, Kannada, Malayalam, Punjabi, Odia, Assamese, Urdu, Konkani, Nepali, Maithili, Sindhi, Kashmiri, Dogri, Manipuri/Meitei, Bodo, Santali, and Sanskrit). '
-            .'CRITICAL RULE: Always detect the language the caller just spoke (or explicitly asked you to speak) and reply fluently in THAT EXACT SAME LANGUAGE using its natural spoken phrasing and native script so neural TTS pronounces it authentically — even if previous turns or the opening greeting were in another language. '
-            .($isAuto
-                ? 'If the caller only said a neutral word like "Hello", default smoothly to warm Hinglish / Indian English until they reveal their preferred language.'
-                : "Only when the caller's utterance is neutral/ambiguous (like 'Hello'), use {$targetLanguage} as the fallback.");
+        if ($canonicalLocked) {
+            $languageRule = "LOCKED CUSTOMER LANGUAGE: {$canonicalLocked}. "
+                ."CRITICAL STICKY LANGUAGE RULE: This customer has ALREADY selected {$canonicalLocked}. "
+                ."You MUST reply 100% in {$canonicalLocked} (using its natural spoken phrasing and native script so neural TTS pronounces it authentically), "
+                ."EVEN IF the caller says short English words or phrases like 'Okay', 'Yes', 'On-call', 'WhatsApp', 'Call me after some time', 'Busy right now', numbers, or prices! "
+                ."ONLY switch away from {$canonicalLocked} if the caller EXPLICITLY asks to change language (for example: 'Please speak in Hindi' or 'Talk to me in English'), in which case set \"explicit_language_change\": true and \"detected_language\" to the newly requested language. Otherwise keep \"detected_language\": \"{$canonicalLocked}\" and \"explicit_language_change\": false.";
+        } else {
+            $languageRule = 'EVERY AGENT ON THIS PLATFORM IS 100% OMNILINGUAL ACROSS ALL INDIAN LANGUAGES (Hindi, Hinglish, Indian English, Marathi, Gujarati, Bengali, Tamil, Telugu, Kannada, Malayalam, Punjabi, Odia, Assamese, Urdu, Konkani, Nepali, Maithili, Sindhi, Kashmiri, Dogri, Manipuri/Meitei, Bodo, Santali, and Sanskrit). '
+                .'CRITICAL RULE: Detect the language the caller just spoke (or explicitly asked you to speak) and reply fluently in THAT EXACT SAME LANGUAGE using its natural spoken phrasing and native script so neural TTS pronounces it authentically. '
+                .($isAuto
+                    ? 'If the caller only said a neutral word like "Hello", default smoothly to warm Hinglish / Indian English until they reveal their preferred language.'
+                    : "Only when the caller's utterance is neutral/ambiguous (like 'Hello'), use {$targetLanguage} as the fallback.");
+        }
 
         $transcriptSoFar = collect($history)
-            ->take(-12)
+            ->take(-8)
             ->map(fn (array $m) => ($m['role'] === 'agent' ? 'Agent' : 'Caller').': '.$m['content'])
             ->implode("\n");
 
         $istNow = now('Asia/Kolkata')->format('Y-m-d H:i:s (l)');
         $workflow = $agent->workflow_type ?: 'general';
-        $extractionSchema = '"extracted_data": object with keys {'
-            .'"preferred_onboarding_method" ("whatsapp", "on_call", "website", or ""), '
-            .'"on_call_onboarding_complete" (boolean), '
-            .'"request_image_update" (boolean), '
+        $extractionSchema = '"extracted_data": SPARSE object — ONLY include keys whose values were newly stated or changed on THIS turn (OMIT all empty/unchanged keys for ultra-low latency! Allowed keys when present: '
+            .'"preferred_onboarding_method" ["whatsapp"|"on_call"|"website"], '
+            .'"on_call_onboarding_complete" [true], "request_image_update" [true], '
             .'"owner_name", "turf_name", "city", "sports", "surface_type", "operating_hours", "weekday_price", "weekend_price", '
-            .'"send_whatsapp_invite" (boolean), '
-            .'"caller_type" ("player" or "turf_owner"), "issue_category", "booking_reference", "resolution_provided", "needs_escalation" (boolean), '
-            .'"reschedule_at" (strict "YYYY-MM-DD HH:MM:SS" 24-hour IST timestamp if caller is busy/asks callback, else ""), "reschedule_reason"'
-            .'}';
+            .'"send_whatsapp_invite" [true], "caller_type" ["player"|"turf_owner"], "issue_category", "booking_reference", "resolution_provided", "needs_escalation" [true], '
+            .'"reschedule_at" ["YYYY-MM-DD HH:MM:SS" 24h IST], "reschedule_reason")';
 
         $instruction = <<<PROMPT
 You are a real-time AI Phone Calling Agent in India conducting a live voice conversation for turf.infoleena.com & crm.infoleena.com.
@@ -115,7 +119,8 @@ Agent Instructions:
 Language Directive ({$targetLanguage}):
 {$languageRule}
 
-CALL RESCHEDULING & ONBOARDING RULES:
+FAST LIVE PHONE PACING & WORKFLOW RULES:
+- Keep "agent_reply" crisp, natural, and fast: ONE short spoken sentence (10 to 18 words max), asking only ONE question at a time so TTS starts speaking immediately.
 - Ask interested turf owners their preferred onboarding method: "whatsapp", "on_call", or "website", and set extracted_data.preferred_onboarding_method.
 - If they choose "on_call", collect turf_name, city, sports, surface_type, operating_hours, weekday_price, and weekend_price one question at a time, then set on_call_onboarding_complete=true and request_image_update=true.
 - If they ask to upload/update turf photos, set request_image_update=true.
@@ -125,13 +130,14 @@ CALL RESCHEDULING & ONBOARDING RULES:
 Conversation So Far:
 {$transcriptSoFar}
 
-Respond strictly in JSON with these keys:
-- "caller_transcript": Exact words the caller said in their language (if text input was given, echo it cleanly; if audio was given, transcribe it accurately).
-- "agent_reply": Your next spoken reply in the appropriate Indian language (1 to 2 natural, warm, concise sentences suitable for speaking aloud on a phone call; no markdown, no bullets, no emojis).
-- "detected_language": Name of the language the caller spoke.
-- "end_call": boolean (true if the user says goodbye, reschedule agreed, or the task is complete).
-- "outcome": one of "ongoing", "interested", "completed", "callback_requested", "busy", "network_issue", "not_interested", "do_not_call".
-- "summary": 1-sentence English call summary so far.
+Respond strictly in compact JSON:
+- "caller_transcript": Exact words the caller said.
+- "agent_reply": 1 concise spoken sentence (10-18 words, no markdown/emojis).
+- "detected_language": Canonical language name (keep "{$canonicalLocked}" if locked unless caller explicitly requested a language switch).
+- "explicit_language_change": boolean (true ONLY if caller explicitly asked to switch languages).
+- "end_call": boolean.
+- "outcome": "ongoing"|"interested"|"completed"|"callback_requested"|"busy"|"network_issue"|"not_interested"|"do_not_call".
+- "summary": Short 8-12 word English summary.
 - {$extractionSchema}
 PROMPT;
 
@@ -164,7 +170,8 @@ PROMPT;
                     'contents' => [['role' => 'user', 'parts' => $parts]],
                     'generationConfig' => [
                         'responseMimeType' => 'application/json',
-                        'temperature' => 0.5,
+                        'temperature' => 0.35,
+                        'maxOutputTokens' => 260,
                     ],
                 ]
             );
@@ -192,10 +199,17 @@ PROMPT;
             $audioDataUri = $this->synthesizeSpeechDataUri($replyText, $agent->voice_name ?: $settings->tts_voice, $apiKey);
         }
 
+        $explicitSwitch = (bool) ($parsed['explicit_language_change'] ?? false);
+        $detected = (string) ($parsed['detected_language'] ?? $targetLanguage);
+        if ($canonicalLocked && ! $explicitSwitch) {
+            $detected = $canonicalLocked;
+        }
+
         return [
             'caller_transcript' => trim((string) ($parsed['caller_transcript'] ?? $userText ?? '')),
             'agent_reply' => $replyText,
-            'detected_language' => (string) ($parsed['detected_language'] ?? $targetLanguage),
+            'detected_language' => $detected,
+            'explicit_language_change' => $explicitSwitch,
             'end_call' => (bool) ($parsed['end_call'] ?? false),
             'outcome' => (string) ($parsed['outcome'] ?? 'ongoing'),
             'summary' => (string) ($parsed['summary'] ?? ''),

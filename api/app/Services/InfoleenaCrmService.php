@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\AiSetting;
 use App\Models\CallLog;
 use App\Models\VoiceAgent;
+use App\Support\IndianLanguages;
 use Carbon\Carbon;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Pool;
@@ -1022,6 +1023,10 @@ class InfoleenaCrmService
 
         $isDueNow = $dueAt->lte(now());
 
+        $resolvedLang = IndianLanguages::canonicalize($language)
+            ?: IndianLanguages::recallForPhone($phone)
+            ?: ($language ?: $agent?->language);
+
         return CallLog::query()->create([
             'voice_agent_id' => $agent?->id,
             'contact_id' => $contactId,
@@ -1033,7 +1038,7 @@ class InfoleenaCrmService
             'workflow_type' => $agent?->workflow_type ?? 'onboarding',
             'phone_number' => $phone,
             'contact_name' => $clientName,
-            'language' => $language ?: $agent?->language,
+            'language' => $resolvedLang,
             'context_notes' => trim("SCHEDULED CRM FOLLOW-UP: {$purpose}".($remarks ? " | {$remarks}" : '')),
             'status' => $isDueNow ? 'queued' : 'scheduled',
             'scheduled_for' => $dueAt,

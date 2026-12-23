@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """
-CallingAgent — Python Hardware Voice Bridge for Quectel EC200U-CN (Jio/Airtel 4G VoLTE).
+CallingAgent — Ultra-Low-Latency Python Hardware Voice Bridge for Quectel EC200U-CN (Jio/Airtel 4G VoLTE).
 Connects USB Modem <--> Gemini Multimodal AI <--> Laravel Website (Local or Hosted HTTPS).
 """
 
 import argparse
+from concurrent.futures import Future, ThreadPoolExecutor
 import os
+import queue
+import re
 import sys
+import threading
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import requests
 from dotenv import load_dotenv
@@ -19,6 +23,20 @@ from tts_engine import SpeechSynthesizer
 
 
 load_dotenv()
+
+_BG_EXECUTOR = ThreadPoolExecutor(max_workers=4)
+
+
+def split_for_pipelined_tts(text: str) -> List[str]:
+    """Splits a 2-sentence reply into [short_opener, remainder] so audio starts playing ~2x faster."""
+    clean = " ".join(text.strip().split())
+    if len(clean) <= 68:
+        return [clean]
+
+    parts = re.split(r"(?<=[.?!।])\s+", clean, maxsplit=1)
+    if len(parts) == 2 and 8 <= len(parts[0]) <= 95 and len(parts[1]) >= 8:
+        return [parts[0].strip(), parts[1].strip()]
+    return [clean]
 
 
 class BridgeAPIClient:
@@ -32,38 +50,43 @@ class BridgeAPIClient:
                 "X-Bridge-Token": bridge_token,
             }
         )
+        self._lock = threading.Lock()
 
     def heartbeat(self, modem_status: Dict, active_call_id: Optional[int] = None) -> Dict:
         payload = {**modem_status, "active_call_id": active_call_id}
-        resp = self.session.post(f"{self.base_url}/api/bridge/heartbeat", json=payload, timeout=8)
+        with self._lock:
+            resp = self.session.post(f"{self.base_url}/api/bridge/heartbeat", json=payload, timeout=8)
         resp.raise_for_status()
         return resp.json()
 
     def register_inbound_call(self, caller_number: str) -> Dict:
-        resp = self.session.post(
-            f"{self.base_url}/api/bridge/calls/inbound",
-            json={"phone_number": caller_number},
-            timeout=8,
-        )
+        with self._lock:
+            resp = self.session.post(
+                f"{self.base_url}/api/bridge/calls/inbound",
+                json={"phone_number": caller_number},
+                timeout=8,
+            )
         resp.raise_for_status()
         return resp.json()
 
     def push_call_event(self, call_id: int, payload: Dict) -> Dict:
-        resp = self.session.post(
-            f"{self.base_url}/api/bridge/calls/{call_id}/event",
-            json=payload,
-            timeout=8,
-        )
+        with self._lock:
+            resp = self.session.post(
+                f"{self.base_url}/api/bridge/calls/{call_id}/event",
+                json=payload,
+                timeout=8,
+            )
         resp.raise_for_status()
         return resp.json()
 
     def upload_recording(self, call_id: int, wav_bytes: bytes):
         files = {"recording": (f"call_{call_id}.wav", wav_bytes, "audio/wav")}
-        resp = self.session.post(
-            f"{self.base_url}/api/bridge/calls/{call_id}/recording",
-            files=files,
-            timeout=20,
-        )
+        with self._lock:
+            resp = self.session.post(
+                f"{self.base_url}/api/bridge/calls/{call_id}/recording",
+                files=files,
+                timeout=20,
+            )
         resp.raise_for_status()
 
 
@@ -83,11 +106,18 @@ def run_voice_conversation(
 
     system_prompt = agent.get("system_prompt") or "You are a polite, helpful AI phone assistant."
     greeting_tpl = agent.get("greeting_message") or "Hello! I am an AI assistant calling to help you today."
-    greeting_text = greeting_tpl.replace("{name}", contact_name or "there").replace("  ", " ").strip()
+    greeting_text = greeting_tpl.replace("{name}", contact_name or "").replace("  ", " ").strip()
+
     language = call_spec.get("language") or agent.get("language") or "Auto-Detect (All Indian Languages)"
+    locked_language = (call_spec.get("locked_language") or "").strip()
+    if not locked_language and language and "auto-detect" not in language.lower():
+        locked_language = language
+
     base_language = agent.get("base_language") or agent.get("language") or ""
-    listen_seconds = float(agent.get("listen_seconds") or settings.get("listen_seconds") or 4.8)
-    max_turns = int(agent.get("max_turns") or settings.get("max_turns") or 8)
+    raw_listen = float(agent.get("listen_seconds") or settings.get("listen_seconds") or 3.2)
+    # Cap fixed listen window so conversational turns never have long dead-air pauses
+    listen_seconds = min(max(raw_listen, 2.4), 3.6)
+    max_turns = int(agent.get("max_turns") or settings.get("max_turns") or 10)
 
     gemini_key = (settings.get("gemini_api_key") or os.getenv("GEMINI_API_KEY") or "").strip()
     gemini_model = (settings.get("gemini_model") or os.getenv("GEMINI_MODEL") or "gemini-3.1-flash-lite").strip()
@@ -97,13 +127,15 @@ def run_voice_conversation(
     brain = GeminiVoiceBrain(api_key=gemini_key, preferred_model=gemini_model)
     tts = SpeechSynthesizer(api_key=gemini_key, engine=tts_engine, voice=tts_voice)
 
-    if language and base_language and language != base_language and "auto-detect" not in language.lower():
-        print(f"[Lang] Localizing greeting from {base_language!r} -> {language!r}...", flush=True)
-        greeting_text = brain.localize_greeting(greeting_text, target_language=language, base_language=base_language)
+    target_greet_lang = locked_language or language
+    if target_greet_lang and "auto-detect" not in target_greet_lang.lower() and target_greet_lang != base_language:
+        print(f"[Lang] Localizing greeting into remembered language {target_greet_lang!r}...", flush=True)
+        greeting_text = brain.localize_greeting(greeting_text, target_language=target_greet_lang, base_language=base_language)
 
     abort_requested = False
+    pending_event_futures: List[Future] = []
 
-    def notify(payload: Dict) -> bool:
+    def notify_sync(payload: Dict) -> bool:
         nonlocal abort_requested
         if not api_client or not call_id:
             return False
@@ -116,12 +148,15 @@ def run_voice_conversation(
             print(f"[Bridge] Event sync warning: {e}", flush=True)
             return False
 
-    print(f"\n=== [{direction.upper()} CALL #{call_id}] Phone: {phone} ({contact_name}) | Agent: {agent.get('name', 'Default')} ===", flush=True)
+    def notify_async(payload: Dict):
+        if api_client and call_id:
+            pending_event_futures.append(_BG_EXECUTOR.submit(notify_sync, payload))
 
-    # Pre-synthesize & upload greeting BEFORE dialing/answering for instant 0-delay greeting!
-    print(f"[TTS] Synthesizing greeting: {greeting_text!r}", flush=True)
-    greet_wav, greet_dur = tts.synthesize_8k_wav(greeting_text)
-    modem.upload_wav("turn.wav", greet_wav)
+    print(
+        f"\n=== [{direction.upper()} CALL #{call_id}] Phone: {phone} ({contact_name}) | "
+        f"Lang: {locked_language or 'Auto-Detect'} | Listen: {listen_seconds:.1f}s ===",
+        flush=True,
+    )
 
     answered_time = None
     audio_segments: List[bytes] = []
@@ -129,9 +164,15 @@ def run_voice_conversation(
 
     try:
         if direction == "outbound":
-            notify({"status": "dialing"})
+            # Synthesize & upload greeting BEFORE dialing so greeting plays at 0ms on pickup!
+            t_tts = time.time()
+            greet_wav, greet_dur = tts.synthesize_8k_wav(greeting_text)
+            modem.upload_wav("turn.wav", greet_wav)
+            print(f"[TTS] Greeting ready in {int((time.time() - t_tts) * 1000)}ms: {greeting_text!r}", flush=True)
+
+            notify_async({"status": "dialing"})
             if not modem.dial(phone):
-                notify({"status": "failed", "outcome": "failed", "summary": "Modem ATD dial command rejected."})
+                notify_sync({"status": "failed", "outcome": "failed", "summary": "Modem ATD dial command rejected."})
                 return
 
             saw_call = False
@@ -139,9 +180,8 @@ def run_voice_conversation(
             t_dial = time.time()
             while time.time() - t_dial < 42.0:
                 if abort_requested:
-                    print("[Call] Hangup requested from dashboard while dialing.", flush=True)
                     modem.hangup()
-                    notify({"status": "completed", "outcome": "cancelled", "summary": "Cancelled by operator before answer."})
+                    notify_sync({"status": "completed", "outcome": "cancelled", "summary": "Cancelled by operator before answer."})
                     return
 
                 st = modem.get_active_call_state()
@@ -149,38 +189,42 @@ def run_voice_conversation(
                     saw_call = True
                     if st == 3 and not saw_ringing:
                         saw_ringing = True
-                        notify({"status": "ringing"})
+                        notify_async({"status": "ringing"})
                     elif st == 0:
                         answered_time = time.time()
                         break
                 elif saw_call:
-                    notify({"status": "no_answer", "outcome": "unanswered", "summary": "Call was rejected, busy, or unanswered."})
+                    notify_sync({"status": "no_answer", "outcome": "unanswered", "summary": "Call was rejected, busy, or unanswered."})
                     return
 
-                # Poll dashboard cancel flag lightly
-                if int((time.time() - t_dial) * 2) % 4 == 0:
-                    notify({})
-                time.sleep(0.4)
+                if int((time.time() - t_dial) * 2) % 6 == 0:
+                    notify_async({})
+                time.sleep(0.35)
 
             if not answered_time:
                 modem.hangup()
-                notify({"status": "no_answer", "outcome": "unanswered", "summary": "Ring timeout (42s) without pickup."})
+                notify_sync({"status": "no_answer", "outcome": "unanswered", "summary": "Ring timeout (42s) without pickup."})
                 return
         else:
-            # Inbound call
+            # Inbound call: synthesize greeting (instant 0.5ms if cached!) and answer immediately
+            t_tts = time.time()
+            greet_wav, greet_dur = tts.synthesize_8k_wav(greeting_text)
+            modem.upload_wav("turn.wav", greet_wav)
+            print(f"[TTS] Inbound greeting ready in {int((time.time() - t_tts) * 1000)}ms", flush=True)
+
             if not modem.answer():
-                notify({"status": "failed", "outcome": "failed", "summary": "Failed to answer incoming call."})
+                notify_sync({"status": "failed", "outcome": "failed", "summary": "Failed to answer incoming call."})
                 return
             answered_time = time.time()
 
         print("[Call] Connected! Playing greeting...", flush=True)
-        notify({"status": "in_progress", "answered": True})
-        time.sleep(0.45)
+        notify_async({"status": "in_progress", "answered": True})
+        time.sleep(0.20)
 
         modem.play_wav_in_call("turn.wav", greet_dur, should_abort_fn=lambda: abort_requested)
         audio_segments.append(greet_wav)
         history.append({"role": "agent", "content": greeting_text})
-        notify({"turn": {"role": "agent", "content": greeting_text, "latency_ms": 0}})
+        notify_async({"turn": {"role": "agent", "content": greeting_text, "latency_ms": 0}})
 
         silence_count = 0
         final_summary = "Conversation completed."
@@ -191,12 +235,13 @@ def run_voice_conversation(
                 print("[Call] Call disconnected or ended by operator.", flush=True)
                 break
 
-            print(f"[Turn {turn_idx}/{max_turns}] Listening to caller ({listen_seconds:.1f}s)...", flush=True)
+            t_rec0 = time.time()
             caller_wav = modem.record_caller_wav(
                 duration=listen_seconds,
                 fname="rec.wav",
                 should_abort_fn=lambda: abort_requested,
             )
+            rec_elapsed = time.time() - t_rec0
 
             if not caller_wav or abort_requested or modem.get_active_call_state() != 0:
                 print("[Call] Caller hung up during listening window.", flush=True)
@@ -204,88 +249,149 @@ def run_voice_conversation(
 
             audio_segments.append(caller_wav)
             peak, rms, dur = compute_wav_energy(caller_wav)
-            print(f"[Turn {turn_idx}] Captured {dur:.1f}s audio (peak={peak}, rms={rms})", flush=True)
+            print(f"[Turn {turn_idx}/{max_turns}] Captured {dur:.1f}s in {rec_elapsed:.2f}s (peak={peak}, rms={rms})", flush=True)
 
             if peak < 1100 and rms < 115:
                 silence_count += 1
                 if silence_count >= 2:
-                    bye_msg = "I could not hear a response, so I will disconnect now. Have a wonderful day!"
+                    bye_msg = "I could not hear a response, so I will disconnect now. Thank you!"
                     bye_wav, bye_dur = tts.synthesize_8k_wav(bye_msg)
                     modem.upload_wav("turn.wav", bye_wav)
                     modem.play_wav_in_call("turn.wav", bye_dur)
                     audio_segments.append(bye_wav)
-                    notify({"turn": {"role": "agent", "content": bye_msg, "latency_ms": 0}})
+                    notify_async({"turn": {"role": "agent", "content": bye_msg, "latency_ms": 0}})
                     final_summary = "Caller connected but remained silent."
                     break
                 else:
-                    nudge_msg = "Hello, are you there? I am listening."
+                    nudge_msg = "Hello, are you there?"
                     nudge_wav, nudge_dur = tts.synthesize_8k_wav(nudge_msg)
                     modem.upload_wav("turn.wav", nudge_wav)
                     modem.play_wav_in_call("turn.wav", nudge_dur)
                     audio_segments.append(nudge_wav)
                     history.append({"role": "agent", "content": nudge_msg})
-                    notify({"turn": {"role": "agent", "content": nudge_msg, "latency_ms": 0}})
+                    notify_async({"turn": {"role": "agent", "content": nudge_msg, "latency_ms": 0}})
                     continue
 
-            # Send caller audio directly to Gemini multimodal brain
+            t_turn0 = time.time()
             ai_res = brain.process_caller_audio(
                 wav_bytes=caller_wav,
                 system_prompt=system_prompt,
-                language=language,
+                language=locked_language or language,
                 history=history,
                 contact_name=contact_name,
                 context_notes=context_notes,
                 workflow_type=workflow_type,
                 is_last_turn=(turn_idx == max_turns),
+                locked_language=locked_language,
             )
 
             caller_text = (ai_res.get("caller_transcript") or "").strip()
             agent_reply = (ai_res.get("agent_reply") or "").strip()
-            detected_language = (ai_res.get("detected_language") or "").strip()
+            selected_lang = (ai_res.get("selected_language") or ai_res.get("detected_language") or "").strip()
+            explicit_switch = bool(ai_res.get("explicit_language_change"))
             end_call = bool(ai_res.get("end_call"))
             final_outcome = ai_res.get("outcome") or final_outcome
             final_summary = ai_res.get("summary") or final_summary
             extracted_data = ai_res.get("extracted_data") if isinstance(ai_res.get("extracted_data"), dict) else {}
             latency_ms = ai_res.get("latency_ms", 0)
 
-            print(f"  Caller [{detected_language or 'auto'}]: {caller_text!r}", flush=True)
-            print(f"  Agent ({latency_ms}ms): {agent_reply!r} [end={end_call}]", flush=True)
-            if extracted_data:
-                print(f"  Extracted ({workflow_type}): {extracted_data}", flush=True)
+            # Lock customer language permanently once detected on Turn 1 or explicitly changed!
+            if selected_lang and "auto-detect" not in selected_lang.lower():
+                if explicit_switch or not locked_language:
+                    locked_language = selected_lang
+                    print(f"  [Lang Lock] Customer language locked to: {locked_language!r}", flush=True)
 
+            print(f"  Caller [{locked_language or selected_lang or 'auto'}]: {caller_text!r}", flush=True)
+            print(f"  Agent (Gemini {latency_ms}ms): {agent_reply!r} [end={end_call}]", flush=True)
+            if extracted_data:
+                print(f"  Extracted: {extracted_data}", flush=True)
+
+            # Fire Laravel DB sync in background thread immediately so TTS starts with 0ms wait!
             if caller_text:
                 silence_count = 0
                 history.append({"role": "caller", "content": caller_text})
-                notify({
-                    "turn": {"role": "caller", "content": caller_text, "latency_ms": 0},
-                    "extracted_data": extracted_data,
-                    "detected_language": detected_language or None,
-                })
-            elif extracted_data:
-                notify({"extracted_data": extracted_data, "detected_language": detected_language or None})
+                notify_async(
+                    {
+                        "turn": {"role": "caller", "content": caller_text, "latency_ms": 0},
+                        "extracted_data": extracted_data,
+                        "selected_language": locked_language or selected_lang or None,
+                        "detected_language": locked_language or selected_lang or None,
+                        "explicit_language_change": explicit_switch,
+                    }
+                )
+            elif extracted_data or selected_lang:
+                notify_async(
+                    {
+                        "extracted_data": extracted_data,
+                        "selected_language": locked_language or selected_lang or None,
+                        "detected_language": locked_language or selected_lang or None,
+                        "explicit_language_change": explicit_switch,
+                    }
+                )
 
-            if agent_reply and modem.get_active_call_state() == 0 and not abort_requested:
-                reply_wav, reply_dur = tts.synthesize_8k_wav(agent_reply)
-                if modem.get_active_call_state() == 0 and not abort_requested:
-                    modem.upload_wav("turn.wav", reply_wav)
-                    modem.play_wav_in_call("turn.wav", reply_dur, should_abort_fn=lambda: abort_requested)
-                    audio_segments.append(reply_wav)
+            # Real-time SSE Streaming TTS playback: starts playing Segment 1 at ~1.3s while Segment 2 finishes streaming!
+            if agent_reply and not abort_requested:
+                seg_queue: "queue.Queue[Optional[Tuple[bytes, float]]]" = queue.Queue()
+
+                def _produce_tts():
+                    try:
+                        for seg_item in tts.stream_8k_wav_segments(agent_reply):
+                            if abort_requested:
+                                break
+                            seg_queue.put(seg_item)
+                    except Exception as tts_err:
+                        print(f"  [TTS Stream Error] {tts_err}", flush=True)
+                    finally:
+                        seg_queue.put(None)
+
+                _BG_EXECUTOR.submit(_produce_tts)
+
+                first_seg = True
+                total_pause_ms = 0
+                while not abort_requested:
+                    try:
+                        item = seg_queue.get(timeout=11.0)
+                    except queue.Empty:
+                        break
+                    if item is None:
+                        break
+
+                    seg_wav, seg_dur = item
+                    modem.upload_wav("turn.wav", seg_wav)
+                    if first_seg:
+                        total_pause_ms = int((time.time() - t_turn0) * 1000)
+                        print(f"  [Audio] Speaking in {total_pause_ms}ms total turn pause!", flush=True)
+                        first_seg = False
+                    played = modem.play_wav_in_call("turn.wav", seg_dur, should_abort_fn=lambda: abort_requested)
+                    audio_segments.append(seg_wav)
+                    if not played:
+                        break
+
+                if not first_seg:
                     history.append({"role": "agent", "content": agent_reply})
-                    notify({"turn": {"role": "agent", "content": agent_reply, "latency_ms": latency_ms}})
+                    notify_async({"turn": {"role": "agent", "content": agent_reply, "latency_ms": total_pause_ms}})
 
             if end_call:
                 break
 
         duration_sec = int(time.time() - answered_time) if answered_time else 0
         modem.hangup()
-        modem.delete_ufs_file("turn.wav")
 
-        notify(
+        # Drain background turn events before posting final completed call status
+        for fut in pending_event_futures:
+            try:
+                fut.result(timeout=4.0)
+            except Exception:
+                pass
+
+        # Final completion event runs synchronously so all turn events & CRM rescheduling complete cleanly
+        notify_sync(
             {
                 "status": "completed",
                 "duration_seconds": duration_sec,
                 "outcome": final_outcome if final_outcome != "ongoing" else "completed",
                 "summary": final_summary,
+                "selected_language": locked_language or None,
             }
         )
 
@@ -297,7 +403,7 @@ def run_voice_conversation(
     except Exception as e:
         print(f"[Call Error] {e}", flush=True)
         modem.hangup()
-        notify({"status": "failed", "outcome": "failed", "summary": f"Hardware/AI error: {e}"})
+        notify_sync({"status": "failed", "outcome": "failed", "summary": f"Hardware/AI error: {e}"})
 
 
 def main():
@@ -313,7 +419,7 @@ def main():
 
     modem = QuectelEC200UModem()
     api = BridgeAPIClient(args.api_url, args.token)
-    poll_interval = float(os.getenv("POLL_INTERVAL_SECONDS", "2.5"))
+    poll_interval = float(os.getenv("POLL_INTERVAL_SECONDS", "2.0"))
 
     print(f"Starting CallingAgent USB Voice Worker -> {args.api_url}", flush=True)
 

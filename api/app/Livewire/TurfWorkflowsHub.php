@@ -54,11 +54,15 @@ class TurfWorkflowsHub extends Component
         $agent = VoiceAgent::query()->where('workflow_type', 'onboarding')->where('is_active', true)->first()
             ?? TurfAgentsProvisioner::provision()['onboarding'];
 
+        $resolvedOnbLang = IndianLanguages::canonicalize($this->onb_language)
+            ?: IndianLanguages::recallForPhone($this->onb_phone)
+            ?: $this->onb_language;
+
         $contact = Contact::query()->updateOrCreate(
             ['phone' => trim($this->onb_phone)],
             [
                 'name' => trim($this->onb_owner_name) ?: 'Turf Owner',
-                'preferred_language' => $this->onb_language,
+                'preferred_language' => IndianLanguages::canonicalize($resolvedOnbLang) ?: null,
                 'tags' => 'Turf Onboarding',
                 'context_notes' => trim($this->onb_turf_hint) ?: 'Turf Owner onboarding onto turf.infoleena.com (30-Day 0% Commission Trial).',
             ]
@@ -86,7 +90,7 @@ class TurfWorkflowsHub extends Component
             'workflow_type' => 'onboarding',
             'phone_number' => $contact->phone,
             'contact_name' => $contact->name,
-            'language' => $this->onb_language,
+            'language' => $resolvedOnbLang,
             'context_notes' => $contact->context_notes,
             'status' => 'queued',
             'outcome' => 'ongoing',
@@ -130,11 +134,15 @@ class TurfWorkflowsHub extends Component
                 continue;
             }
 
+            $resolvedCampLang = IndianLanguages::canonicalize($this->campaign_language)
+                ?: IndianLanguages::recallForPhone($cPhone)
+                ?: $this->campaign_language;
+
             $contact = Contact::query()->updateOrCreate(
                 ['phone' => $cPhone],
                 [
                     'name' => $cName,
-                    'preferred_language' => $this->campaign_language,
+                    'preferred_language' => IndianLanguages::canonicalize($resolvedCampLang) ?: null,
                     'tags' => 'Outbound Marketing',
                     'context_notes' => $cNotes !== '' ? "Turf/City: {$cNotes}" : 'Outbound turf.infoleena.com 30-day free trial & ₹999 Founder Offer pitch.',
                 ]
@@ -162,7 +170,7 @@ class TurfWorkflowsHub extends Component
                 'workflow_type' => 'marketing',
                 'phone_number' => $contact->phone,
                 'contact_name' => $contact->name,
-                'language' => $this->campaign_language,
+                'language' => $resolvedCampLang,
                 'context_notes' => $contact->context_notes,
                 'status' => 'queued',
                 'outcome' => 'ongoing',

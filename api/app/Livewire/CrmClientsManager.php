@@ -447,6 +447,8 @@ class CrmClientsManager extends Component
             $client['notes'] ?: null,
         ]);
 
+        $rememberedLang = IndianLanguages::recallForPhone((string) $client['phone']);
+
         CallLog::query()->create([
             'voice_agent_id' => $agentId,
             'crm_client_id' => $client['id'],
@@ -456,7 +458,7 @@ class CrmClientsManager extends Component
             'workflow_type' => $agent?->workflow_type ?? 'onboarding',
             'phone_number' => $client['phone'],
             'contact_name' => $client['name'],
-            'language' => $agent?->language,
+            'language' => $rememberedLang ?: $agent?->language,
             'context_notes' => implode(' | ', $contextParts),
             'status' => 'queued',
             'outcome' => 'ongoing',

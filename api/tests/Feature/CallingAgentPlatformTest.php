@@ -807,4 +807,107 @@ class CallingAgentPlatformTest extends TestCase
         $this->assertSame(0, CallLog::where('crm_client_id', 15)->where('status', 'scheduled')->count());
         $this->assertContains(['status_id' => 7], $crmUpdatedPayloads);
     }
+
+    public function test_customer_selected_language_locks_and_persists_across_all_future_inbound_outbound_and_rescheduled_calls(): void
+    {
+        Http::fake([
+            'https://crm.infoleena.com/api/clients/*/communications' => Http::response([
+                'status' => true,
+                'follow_up' => ['id' => 301],
+            ], 201),
+            'https://crm.infoleena.com/api/*' => Http::response(['status' => true, 'today' => [], 'overdue' => []], 200),
+        ]);
+
+        $this->seed();
+        $setting = AiSetting::current();
+        $setting->update([
+            'crm_base_url' => 'https://crm.infoleena.com',
+            'crm_api_token' => 'crm_tok_lang_lock',
+        ]);
+
+        $agent = VoiceAgent::where('workflow_type', 'onboarding')->firstOrFail();
+
+        // 1. First call starts in Auto-Detect; on Turn 1 customer chooses Tamil ("Tamil (தமிழ்)")
+        $call1 = CallLog::create([
+            'voice_agent_id' => $agent->id,
+            'crm_client_id' => 23,
+            'direction' => 'outbound',
+            'workflow_type' => 'onboarding',
+            'phone_number' => '+91 98201 12233',
+            'contact_name' => 'Chennai Striker Arena',
+            'language' => 'Auto-Detect (All Indian Languages)',
+            'status' => 'in_progress',
+        ]);
+
+        $this->withHeaders(['X-Bridge-Token' => $setting->bridge_token])
+            ->postJson("/api/bridge/calls/{$call1->id}/event", [
+                'status' => 'in_progress',
+                'detected_language' => 'Tamil',
+                'explicit_language_change' => false,
+                'messages' => [
+                    ['role' => 'caller', 'content' => 'Vanakkam, Tamil la pesunga'],
+                    ['role' => 'agent', 'content' => 'வணக்கம்! உங்களுக்கு வாட்ஸ்அப் அல்லது போன் கால் மூலம் இணைவது விருப்பமா?'],
+                ],
+            ])->assertOk();
+
+        $this->assertSame('Tamil (தமிழ்)', $call1->fresh()->language);
+        $this->assertSame('Tamil (தமிழ்)', \App\Support\IndianLanguages::recallForPhone('09820112233'));
+
+        // 2. Turn 2: Customer says an English phrase ("Call me after some time") WITHOUT requesting a language switch ->
+        // even if a model sent detected_language="English" with explicit_language_change=false, Tamil MUST stay locked
+        // AND the auto-rescheduled callback MUST inherit "Tamil (தமிழ்)"!
+        $rescheduleIst = now('Asia/Kolkata')->addHour()->format('Y-m-d H:i:s');
+        $this->withHeaders(['X-Bridge-Token' => $setting->bridge_token])
+            ->postJson("/api/bridge/calls/{$call1->id}/event", [
+                'status' => 'completed',
+                'answered' => true,
+                'duration_seconds' => 34,
+                'outcome' => 'callback_requested',
+                'detected_language' => 'English',
+                'explicit_language_change' => false,
+                'summary' => 'Customer requested callback in 1 hour.',
+                'extracted_data' => [
+                    'reschedule_at' => $rescheduleIst,
+                    'reschedule_reason' => 'Busy right now',
+                ],
+            ])->assertOk();
+
+        $this->assertSame('Tamil (தமிழ்)', $call1->fresh()->language);
+
+        $rescheduledCall = CallLog::where('status', 'scheduled')
+            ->where('crm_client_id', 23)
+            ->latest('id')
+            ->firstOrFail();
+        $this->assertSame('Tamil (தமிழ்)', $rescheduledCall->language);
+
+        // 3. When the rescheduled call becomes due, formatCallSpec passes locked_language = "Tamil (தமிழ்)" to the voice worker!
+        $this->travelTo(\Carbon\Carbon::parse($rescheduleIst, 'Asia/Kolkata')->addSeconds(5));
+        $hb = $this->withHeaders(['X-Bridge-Token' => $setting->bridge_token])
+            ->postJson('/api/bridge/heartbeat', ['modem_connected' => true])
+            ->assertOk();
+
+        $hb->assertJsonPath('next_outbound_call.id', $rescheduledCall->id)
+            ->assertJsonPath('next_outbound_call.language', 'Tamil (தமிழ்)')
+            ->assertJsonPath('next_outbound_call.locked_language', 'Tamil (தமிழ்)');
+
+        // 4. Future Inbound Call from the same customer (+919820112233) automatically greets & locks in "Tamil (தமிழ்)"!
+        $inboundResp = $this->withHeaders(['X-Bridge-Token' => $setting->bridge_token])
+            ->postJson('/api/bridge/calls/inbound', [
+                'phone_number' => '+919820112233',
+            ])->assertOk();
+
+        $inboundResp->assertJsonPath('call.language', 'Tamil (தமிழ்)')
+            ->assertJsonPath('call.locked_language', 'Tamil (தமிழ்)');
+
+        // 5. If the customer later EXPLICITLY asks to switch to Marathi ("explicit_language_change" = true), the permanent preference updates cleanly!
+        $inboundCallId = $inboundResp->json('call.id');
+        $this->withHeaders(['X-Bridge-Token' => $setting->bridge_token])
+            ->postJson("/api/bridge/calls/{$inboundCallId}/event", [
+                'status' => 'in_progress',
+                'detected_language' => 'Marathi',
+                'explicit_language_change' => true,
+            ])->assertOk();
+
+        $this->assertSame('Marathi (मराठी)', \App\Support\IndianLanguages::recallForPhone('9820112233'));
+    }
 }

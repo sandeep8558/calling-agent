@@ -2,20 +2,25 @@ import base64
 from datetime import datetime, timedelta, timezone
 import json
 import time
-import urllib.request
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
+
+import requests
 
 
 FALLBACK_MODELS = [
     "gemini-3.1-flash-lite",
-    "gemini-3.5-flash-lite",
     "gemini-flash-lite-latest",
-    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
 ]
+
+# Persistent keep-alive HTTP session across the entire voice worker process (0ms TLS handshake on turns!)
+_GEMINI_SESSION = requests.Session()
+_GEMINI_SESSION.headers.update({"Content-Type": "application/json"})
+_GREETING_TRANSLATION_CACHE: Dict[Tuple[str, str], str] = {}
 
 
 class GeminiVoiceBrain:
-    """Multimodal Gemini client supporting all 22 Indian Scheduled Languages + Hinglish + Indian English."""
+    """Ultra-low-latency Multimodal Gemini Voice Brain supporting all 25 Indian languages with sticky language lock."""
 
     def __init__(self, api_key: str, preferred_model: str = "gemini-3.1-flash-lite"):
         self.api_key = api_key.strip()
@@ -26,7 +31,7 @@ class GeminiVoiceBrain:
         self.models = models
 
     def localize_greeting(self, greeting_text: str, target_language: str, base_language: str = "") -> str:
-        """Dynamically adapts an opening greeting into the requested Indian language before dialing."""
+        """Adapts an opening greeting into the customer's remembered Indian language (cached in RAM for 0ms repeat calls)."""
         if (
             not self.api_key
             or not target_language
@@ -35,27 +40,30 @@ class GeminiVoiceBrain:
         ):
             return greeting_text
 
+        cache_key = (target_language.strip(), greeting_text.strip())
+        if cache_key in _GREETING_TRANSLATION_CACHE:
+            return _GREETING_TRANSLATION_CACHE[cache_key]
+
         prompt = (
-            f"Adapt and translate this phone call greeting naturally into {target_language}. "
-            f"Write it in the natural conversational spoken style and native script of {target_language} "
-            f"(or Roman Hinglish if Hinglish is requested) so neural Text-to-Speech pronounces it authentically. "
-            f"Output ONLY the spoken greeting text without quotes or commentary:\n\n{greeting_text}"
+            f"Adapt this phone greeting naturally into {target_language} using its native script "
+            f"(or Roman Hinglish if Hinglish). Do NOT list multiple languages to choose from — greet directly "
+            f"and concisely in {target_language} in 1 short warm sentence (max 20 words). "
+            f"Output ONLY the spoken greeting:\n\n{greeting_text}"
         )
-        payload = json.dumps(
-            {
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {"temperature": 0.3},
-            }
-        ).encode("utf-8")
+        payload = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0.25},
+        }
 
         for model in self.models:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={self.api_key}"
-            req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
             try:
-                with urllib.request.urlopen(req, timeout=8) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
+                resp = _GEMINI_SESSION.post(url, json=payload, timeout=7)
+                if resp.status_code == 200:
+                    data = resp.json()
                     out = data["candidates"][0]["content"]["parts"][0]["text"].strip().strip("\"'")
                     if out:
+                        _GREETING_TRANSLATION_CACHE[cache_key] = out
                         return out
             except Exception:
                 continue
@@ -72,42 +80,55 @@ class GeminiVoiceBrain:
         context_notes: Optional[str] = None,
         workflow_type: str = "general",
         is_last_turn: bool = False,
+        locked_language: Optional[str] = None,
     ) -> Dict:
         if not self.api_key:
             raise RuntimeError("GEMINI_API_KEY is missing.")
 
-        history_lines = []
-        for msg in history[-10:]:
-            speaker = "Agent" if msg["role"] == "agent" else "Caller"
-            history_lines.append(f"{speaker}: {msg['content']}")
+        history_lines = [
+            f"{'Agent' if m['role'] == 'agent' else 'Caller'}: {m['content']}"
+            for m in history[-8:]
+        ]
         transcript_so_far = "\n".join(history_lines) if history_lines else "(Call just started)"
 
         contact_ctx = ""
         if contact_name:
-            contact_ctx += f"\nCaller/Customer Name: {contact_name}"
+            contact_ctx += f"\nCustomer Name: {contact_name}"
         if context_notes:
-            contact_ctx += f"\nCustomer Context/Notes: {context_notes}"
+            contact_ctx += f"\nContext: {context_notes[:900]}"
 
-        is_auto = "auto-detect" in (language or "").lower()
-        fallback_note = (
-            'If the caller only says a neutral greeting like "Hello", respond in warm Hinglish / Indian English until they speak a specific language.'
-            if is_auto
-            else f'Only if the caller utterance is neutral/ambiguous (like "Hello"), use {language} as the default.'
-        )
-        lang_directive = (
-            "EVERY AGENT IS 100% OMNILINGUAL ACROSS ALL INDIAN LANGUAGES "
-            "(Hindi, Hinglish, Indian English, Marathi, Gujarati, Bengali, Tamil, Telugu, Kannada, Malayalam, "
-            "Punjabi, Odia, Assamese, Urdu, Konkani, Nepali, Maithili, Sindhi, Kashmiri, Dogri, Manipuri/Meitei, "
-            "Bodo, Santali, and Sanskrit). "
-            "CRITICAL RULE: Always detect whichever language the caller actually spoke (or asked you to speak) in this audio turn "
-            "and reply fluently in THAT EXACT SAME LANGUAGE using its natural spoken phrasing and native script "
-            "(or Roman Hinglish when mixing Hindi+English) so neural TTS pronounces every syllable authentically — "
-            "switching languages immediately mid-call whenever the caller switches! "
-            + fallback_note
-        )
+        active_lock = (locked_language or "").strip()
+        if active_lock and "auto-detect" in active_lock.lower():
+            active_lock = ""
+
+        if active_lock:
+            lang_directive = (
+                f"LOCKED CUSTOMER LANGUAGE: {active_lock}. "
+                f"CRITICAL RULE: The customer already selected {active_lock}. You MUST speak ONLY in {active_lock} "
+                f"(using its natural spoken phrasing and native script so neural TTS pronounces it cleanly), "
+                f"EVEN IF the caller uses short English words like 'Okay', 'Yes', 'On-call', 'WhatsApp', or 'Call me later'. "
+                f"ONLY switch away from {active_lock} if the caller EXPLICITLY asks to change languages "
+                f"(e.g., 'Talk in Hindi', 'Speak Tamil', 'Marathi madhe bola'), in which case set "
+                f'explicit_language_change=true and selected_language to the new language; otherwise set '
+                f'explicit_language_change=false and selected_language="{active_lock}".'
+            )
+        else:
+            is_auto = "auto-detect" in (language or "").lower()
+            fallback_note = (
+                "If the caller only says 'Hello', reply in warm Hinglish / Indian English."
+                if is_auto
+                else f"If neutral ('Hello'), default to {language}."
+            )
+            lang_directive = (
+                "Detect whichever Indian language the caller spoke or requested (Hindi, Hinglish, English, Marathi, "
+                "Gujarati, Bengali, Tamil, Telugu, Kannada, Malayalam, Punjabi, Odia, Assamese, Urdu, Konkani, Nepali, "
+                "Maithili, Sindhi, Kashmiri, Dogri, Manipuri, Bodo, Santali, Sanskrit), reply fluently in THAT EXACT "
+                "LANGUAGE using its native script (or Roman Hinglish), and set selected_language to that language "
+                "so we lock it permanently for this and all future calls! " + fallback_note
+            )
 
         closing_hint = (
-            "\nIMPORTANT: This is the final turn of the call. Politely wrap up in the caller's language, set end_call=true, and provide summary."
+            "\nFINAL TURN: Wrap up warmly in 1 short sentence, set end_call=true."
             if is_last_turn
             else ""
         )
@@ -115,53 +136,23 @@ class GeminiVoiceBrain:
         ist_now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
         ist_str = ist_now.strftime("%Y-%m-%d %H:%M:%S (%A)")
 
-        extract_spec = (
-            '- "extracted_data": JSON object extracting any mentioned fields among {'
-            '"preferred_onboarding_method" ("whatsapp", "on_call", "website", or ""), '
-            '"on_call_onboarding_complete" (boolean — true once turf_name, city/sports, and pricing are collected on call), '
-            '"request_image_update" (boolean — true when owner wants WhatsApp message to send/update turf images), '
-            '"owner_name", "turf_name", "city", "sports", "surface_type", "operating_hours", '
-            '"weekday_price", "weekend_price", "court_count", "current_booking_method", '
-            '"send_whatsapp_invite" (boolean — true when owner wants WhatsApp onboarding bot), '
-            '"caller_type" ("player" or "turf_owner"), "issue_category", "booking_reference", '
-            '"resolution_provided", "needs_escalation" (boolean), '
-            '"reschedule_at" (strict "YYYY-MM-DD HH:MM:SS" 24-hour IST timestamp if caller is busy/asks callback, else ""), '
-            '"reschedule_reason" (short reason if rescheduling, else "")}.'
-        )
-
-        instruction = f"""You are a real-time AI Phone Calling Agent in India on a live voice call for turf.infoleena.com & crm.infoleena.com (Workflow: {workflow_type}).
-Current Date & Time (IST, Asia/Kolkata): {ist_str}
-
-Agent System Instructions:
+        instruction = f"""Real-time Indian Phone Voice Agent for turf.infoleena.com ({workflow_type}). Now IST: {ist_str}
+Instructions:
 {system_prompt}
 
-Language Directive ({language}):
+Language Rule:
 {lang_directive}{contact_ctx}
 
-CALL RESCHEDULING & OUTCOME RULES:
-1. If the caller is busy, driving, in a meeting, or asks you to call back later / another day / specific time (in ANY Indian language):
-   - Politely confirm the rescheduled callback time aloud in their language, set "outcome": "callback_requested", "end_call": true, and compute extracted_data.reschedule_at as "YYYY-MM-DD HH:MM:SS" (24-hour IST) + extracted_data.reschedule_reason.
-2. If the caller complains of bad network / voice breaking / inaudible line:
-   - Politely say you will call back shortly on a clearer line, set "outcome": "network_issue", and "end_call": true.
-3. If the caller says they are not interested right now:
-   - Thank them warmly without pushing, set "outcome": "not_interested" (or "do_not_call" ONLY if they explicitly ask never to be called again), and "end_call": true.
-4. For turf owners interested in onboarding:
-   - Ask their preferred onboarding method ("whatsapp", "on_call", or "website") and record it in extracted_data.preferred_onboarding_method.
-   - If they choose "on_call", collect turf_name, city, sports, surface_type, operating_hours, weekday_price, and weekend_price one question at a time, then set extracted_data.on_call_onboarding_complete=true and extracted_data.request_image_update=true!
+Transcript:
+{transcript_so_far}{closing_hint}
 
-Conversation So Far:
-{transcript_so_far}
-{closing_hint}
+SPEED, NATIVE SCRIPT & CONCISENESS RULE:
+- STRICT SCRIPT RULE: Write "agent_reply" in the NATIVE Unicode script of the spoken language (e.g. தமிழ் for Tamil, देवनागरी for Marathi/Hindi, ગુજરાતી for Gujarati, తెలుగు for Telugu, ಕನ್ನಡ for Kannada, മലയാളം for Malayalam, বাংলা for Bengali, ਪੰਜਾਬੀ for Punjabi) — NEVER use Roman transliteration unless the language is specifically Hinglish or English!
+- Keep "agent_reply" to ONE short, natural spoken sentence (10 to 18 words max, ask only 1 question, no markdown/emojis) so voice synthesis plays instantly with zero awkward pause!
+- Keep "extracted_data" SPARSE: ONLY include keys newly mentioned or updated in THIS turn (omit all empty/false keys!). Possible keys when mentioned: preferred_onboarding_method ("whatsapp"|"on_call"|"website"), on_call_onboarding_complete (true), request_image_update (true), owner_name, turf_name, city, sports, surface_type, operating_hours, weekday_price, weekend_price, send_whatsapp_invite (true), caller_type ("player"|"turf_owner"), issue_category, booking_reference, needs_escalation (true), reschedule_at ("YYYY-MM-DD HH:MM:SS" 24h IST), reschedule_reason.
 
-Listen carefully to the attached audio recording from the caller and respond strictly as JSON with these exact keys:
-- "caller_transcript": Exact transcription of what the caller said in their spoken language (empty string "" ONLY if there is pure silence/background noise and no speech).
-- "agent_reply": Your next spoken response for the phone call in the target/detected Indian language. Keep it natural, warm, conversational, and concise (1 to 2 short sentences, no markdown, no emojis, no bullet points, easy to speak aloud).
-- "detected_language": The Indian language detected in the caller's audio.
-- "end_call": boolean (true ONLY if the caller says goodbye/hangs up, the goal of the call is fully completed, a reschedule is agreed, or this is the final turn).
-- "outcome": one of "ongoing", "interested", "completed", "callback_requested", "busy", "network_issue", "not_interested", "do_not_call", "unanswered".
-- "summary": 1-2 sentence English summary of the call outcome so far.
-{extract_spec}
-"""
+Return STRICT JSON:
+{{"caller_transcript": "...", "agent_reply": "...", "selected_language": "...", "explicit_language_change": false, "end_call": false, "outcome": "ongoing|interested|completed|callback_requested|busy|network_issue|not_interested|do_not_call", "summary": "...", "extracted_data": {{}}}}"""
 
         b64_wav = base64.b64encode(wav_bytes).decode("ascii")
         payload = {
@@ -176,31 +167,27 @@ Listen carefully to the attached audio recording from the caller and respond str
             ],
             "generationConfig": {
                 "responseMimeType": "application/json",
-                "temperature": 0.5,
+                "temperature": 0.35,
+                "maxOutputTokens": 260,
             },
         }
-        body_bytes = json.dumps(payload).encode("utf-8")
 
         last_err = None
         for model in self.models:
             t0 = time.time()
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={self.api_key}"
-            req = urllib.request.Request(
-                url,
-                data=body_bytes,
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
             try:
-                with urllib.request.urlopen(req, timeout=14) as resp:
-                    resp_json = json.loads(resp.read().decode("utf-8"))
-                    raw_text = (
-                        resp_json["candidates"][0]["content"]["parts"][0]["text"].strip()
-                    )
+                resp = _GEMINI_SESSION.post(url, json=payload, timeout=11)
+                if resp.status_code == 200:
+                    resp_json = resp.json()
+                    raw_text = resp_json["candidates"][0]["content"]["parts"][0]["text"].strip()
                     parsed = json.loads(raw_text)
                     parsed["latency_ms"] = int((time.time() - t0) * 1000)
                     parsed["model_used"] = model
+                    if "detected_language" not in parsed and "selected_language" in parsed:
+                        parsed["detected_language"] = parsed["selected_language"]
                     return parsed
+                last_err = f"{model}: HTTP {resp.status_code}"
             except Exception as e:
                 last_err = f"{model}: {e}"
                 continue

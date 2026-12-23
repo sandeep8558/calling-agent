@@ -10,6 +10,7 @@ use App\Models\VoiceAgent;
 use App\Services\AiTaskPlannerService;
 use App\Services\InfoleenaCrmService;
 use App\Services\TurfPlatformService;
+use App\Support\IndianLanguages;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -112,14 +113,17 @@ class BridgeController extends Controller
             ?? $setting->defaultAgent
             ?? VoiceAgent::query()->where('is_active', true)->first();
 
+        $rememberedLang = IndianLanguages::recallForPhone($rawPhone);
+
         $call = CallLog::query()->create([
             'voice_agent_id' => $agent?->id,
             'contact_id' => $contact?->id,
+            'crm_client_id' => $contact?->crm_client_id,
             'direction' => 'inbound',
             'workflow_type' => $agent?->workflow_type ?? 'resolution',
             'phone_number' => $rawPhone,
             'contact_name' => $contact?->name,
-            'language' => $contact?->preferred_language ?: $agent?->language,
+            'language' => $rememberedLang ?: ($contact?->preferred_language ?: $agent?->language),
             'context_notes' => $contact?->context_notes,
             'status' => 'in_progress',
             'outcome' => 'ongoing',
@@ -196,8 +200,23 @@ class BridgeController extends Controller
             ]);
         }
 
-        if ($request->filled('detected_language')) {
-            $callLog->update(['language' => (string) $request->input('detected_language')]);
+        // Lock & persist customer's selected language permanently across all future calls!
+        $explicitLangChange = $request->boolean('explicit_language_change');
+        $rawDetected = (string) ($request->input('selected_language') ?: $request->input('detected_language') ?: '');
+        $incomingCanonical = IndianLanguages::canonicalize($rawDetected);
+        $existingLocked = IndianLanguages::canonicalize($callLog->language)
+            ?: IndianLanguages::recallForPhone($callLog->phone_number);
+
+        if ($incomingCanonical && ($explicitLangChange || ! $existingLocked)) {
+            $callLog->update(['language' => $incomingCanonical]);
+            IndianLanguages::rememberForPhone(
+                rawPhone: $callLog->phone_number,
+                rawLanguage: $incomingCanonical,
+                customerName: $callLog->contact_name,
+                crmClientId: $callLog->crm_client_id
+            );
+        } elseif ($existingLocked && $callLog->language !== $existingLocked) {
+            $callLog->update(['language' => $existingLocked]);
         }
 
         $callLog->refresh();
@@ -299,7 +318,9 @@ class BridgeController extends Controller
 
     protected function formatCallSpec(CallLog $call, ?VoiceAgent $agent, string $liveBriefing = ''): array
     {
-        $effectiveLanguage = $call->language ?: ($agent?->language ?? 'Auto-Detect (All Indian Languages)');
+        $lockedLanguage = IndianLanguages::canonicalize($call->language)
+            ?: IndianLanguages::recallForPhone($call->phone_number);
+        $effectiveLanguage = $lockedLanguage ?: ($call->language ?: ($agent?->language ?? 'Auto-Detect (All Indian Languages)'));
         $combinedContext = trim(implode("\n\n", array_filter([
             $call->context_notes,
             $liveBriefing !== '' ? "LIVE turf.infoleena.com CONTEXT:\n{$liveBriefing}" : null,
@@ -316,6 +337,7 @@ class BridgeController extends Controller
             'phone_number' => $call->phone_number,
             'contact_name' => $call->contact_name,
             'language' => $effectiveLanguage,
+            'locked_language' => $lockedLanguage,
             'context_notes' => $combinedContext,
             'agent' => $agent ? [
                 'id' => $agent->id,

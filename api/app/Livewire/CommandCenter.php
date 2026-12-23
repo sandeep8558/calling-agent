@@ -59,6 +59,14 @@ class CommandCenter extends Component
         $contact = $short !== '' ? Contact::query()->where('phone', 'like', "%{$short}")->first() : null;
         $remoteClient = $short !== '' ? app(InfoleenaCrmService::class)->findClientByPhone($short) : null;
 
+        $explicitLang = IndianLanguages::canonicalize($this->call_language);
+        if ($explicitLang) {
+            IndianLanguages::rememberForPhone($this->phone_number, $explicitLang, trim($this->contact_name) ?: $contact?->name, $remoteClient['id'] ?? $contact?->crm_client_id);
+        }
+        $resolvedLang = $explicitLang
+            ?: IndianLanguages::recallForPhone($this->phone_number)
+            ?: (trim($this->call_language) ?: ($contact?->preferred_language ?: $agent?->language));
+
         CallLog::query()->create([
             'voice_agent_id' => $this->voice_agent_id,
             'contact_id' => $contact?->id,
@@ -68,7 +76,7 @@ class CommandCenter extends Component
             'workflow_type' => $agent?->workflow_type ?? 'general',
             'phone_number' => trim($this->phone_number),
             'contact_name' => trim($this->contact_name) ?: $contact?->name,
-            'language' => trim($this->call_language) ?: ($contact?->preferred_language ?: $agent?->language),
+            'language' => $resolvedLang,
             'context_notes' => trim($this->context_notes) ?: $contact?->context_notes,
             'status' => 'queued',
             'outcome' => 'ongoing',

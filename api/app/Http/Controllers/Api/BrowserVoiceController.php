@@ -113,8 +113,16 @@ class BrowserVoiceController extends Controller
         );
         $needsEscalation = ! empty($mergedExtracted['needs_escalation']) || $callLog->escalation_required;
 
+        $canonicalDetected = \App\Support\IndianLanguages::canonicalize($res['detected_language'] ?? null);
+        $currentCanonical = \App\Support\IndianLanguages::canonicalize($callLog->language);
+        $resolvedLanguage = $callLog->language;
+        if ($canonicalDetected && (! $currentCanonical || ! empty($res['explicit_language_change']))) {
+            $resolvedLanguage = $canonicalDetected;
+        }
+
         if ($res['end_call']) {
             $callLog->update([
+                'language' => $resolvedLanguage,
                 'status' => 'completed',
                 'outcome' => $res['outcome'] !== 'ongoing' ? $res['outcome'] : 'completed',
                 'summary' => $res['summary'] ?: 'Browser test conversation completed.',
@@ -125,6 +133,7 @@ class BrowserVoiceController extends Controller
             ]);
         } else {
             $callLog->update([
+                'language' => $resolvedLanguage,
                 'outcome' => $res['outcome'],
                 'summary' => $res['summary'] ?: $callLog->summary,
                 'extracted_data' => $mergedExtracted,

@@ -159,4 +159,164 @@ class IndianLanguages
 
         return $all[$languageKey]['greeting'] ?? $all['English / Hinglish']['greeting'];
     }
+
+    public static function normalizeTenDigitPhone(string $rawPhone): string
+    {
+        $digits = preg_replace('/\D+/', '', $rawPhone);
+        if (strlen($digits) === 11 && str_starts_with($digits, '0')) {
+            return substr($digits, 1);
+        }
+
+        return strlen($digits) > 10 ? substr($digits, -10) : $digits;
+    }
+
+    /**
+     * Map any detected/selected language string (e.g. "Marathi", "Tamil", "தமிழ்", "मराठी")
+     * to its canonical IndianLanguages key, returning null for Auto-Detect or empty values.
+     */
+    public static function canonicalize(?string $raw): ?string
+    {
+        $val = trim((string) $raw);
+        if ($val === '' || str_contains(strtolower($val), 'auto-detect') || strtolower($val) === 'auto') {
+            return null;
+        }
+
+        $all = static::all();
+        if (isset($all[$val])) {
+            return $val;
+        }
+
+        $lower = mb_strtolower($val);
+        $aliases = [
+            'hinglish' => 'English / Hinglish',
+            'english' => 'English (India)',
+            'indian english' => 'English (India)',
+            'hindi' => 'Hindi (हिन्दी)',
+            'हिन्दी' => 'Hindi (हिन्दी)',
+            'हिंदी' => 'Hindi (हिन्दी)',
+            'marathi' => 'Marathi (मराठी)',
+            'मराठी' => 'Marathi (मराठी)',
+            'gujarati' => 'Gujarati (गुजराती)',
+            'ગુજરાતી' => 'Gujarati (गुजराती)',
+            'bengali' => 'Bengali (বাংলা)',
+            'bangla' => 'Bengali (বাংলা)',
+            'বাংলা' => 'Bengali (বাংলা)',
+            'tamil' => 'Tamil (தமிழ்)',
+            'தமிழ்' => 'Tamil (தமிழ்)',
+            'telugu' => 'Telugu (తెలుగు)',
+            'తెలుగు' => 'Telugu (తెలుగు)',
+            'kannada' => 'Kannada (ಕನ್ನಡ)',
+            'ಕನ್ನಡ' => 'Kannada (ಕನ್ನಡ)',
+            'malayalam' => 'Malayalam (മലയാളം)',
+            'മലയാളം' => 'Malayalam (മലയാളം)',
+            'punjabi' => 'Punjabi (ਪੰਜਾਬੀ)',
+            'ਪੰਜਾਬੀ' => 'Punjabi (ਪੰਜਾਬੀ)',
+            'odia' => 'Odia (ଓଡ଼ିଆ)',
+            'oriya' => 'Odia (ଓଡ଼ିଆ)',
+            'assamese' => 'Assamese (অসমীয়া)',
+            'urdu' => 'Urdu (اردو)',
+            'اردو' => 'Urdu (اردو)',
+            'konkani' => 'Konkani (कोंकणी)',
+            'nepali' => 'Nepali (नेपाली)',
+            'maithili' => 'Maithili (मैथिली)',
+            'sindhi' => 'Sindhi (सिन्धी)',
+            'kashmiri' => 'Kashmiri (कश्मीरी)',
+            'dogri' => 'Dogri (डोगरी)',
+            'manipuri' => 'Manipuri / Meitei (মৈতৈলোন্)',
+            'meitei' => 'Manipuri / Meitei (মৈতৈলোন্)',
+            'bodo' => 'Bodo (बड़ो)',
+            'santali' => 'Santali (ᱥᱟᱱᱛᱟᱲᱤ)',
+            'sanskrit' => 'Sanskrit (संस्कृतम्)',
+        ];
+
+        foreach ($aliases as $needle => $canonical) {
+            if ($lower === $needle || str_contains($lower, $needle)) {
+                return $canonical;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Recall a customer's previously selected/locked language by their 10-digit phone number
+     * so all future inbound, outbound, and rescheduled calls automatically use the same language.
+     */
+    public static function recallForPhone(string $rawPhone): ?string
+    {
+        $mobile10 = static::normalizeTenDigitPhone($rawPhone);
+        if (strlen($mobile10) !== 10) {
+            return null;
+        }
+
+        $contactLang = \App\Models\Contact::query()
+            ->where('phone', 'like', "%{$mobile10}")
+            ->whereNotNull('preferred_language')
+            ->where('preferred_language', '!=', '')
+            ->orderByDesc('updated_at')
+            ->value('preferred_language');
+
+        if ($canon = static::canonicalize($contactLang)) {
+            return $canon;
+        }
+
+        $lastCallLang = \App\Models\CallLog::query()
+            ->where('phone_number', 'like', "%{$mobile10}")
+            ->whereNotNull('language')
+            ->where('language', '!=', '')
+            ->where('language', 'not like', '%Auto-Detect%')
+            ->orderByDesc('id')
+            ->value('language');
+
+        return static::canonicalize($lastCallLang);
+    }
+
+    /**
+     * Permanently persist a customer's selected language by 10-digit phone number
+     * and propagate it to any pending/scheduled future calls for that phone number.
+     */
+    public static function rememberForPhone(
+        string $rawPhone,
+        ?string $rawLanguage,
+        ?string $customerName = null,
+        ?int $crmClientId = null
+    ): ?string {
+        $mobile10 = static::normalizeTenDigitPhone($rawPhone);
+        $canonical = static::canonicalize($rawLanguage);
+
+        if (strlen($mobile10) !== 10 || ! $canonical) {
+            return null;
+        }
+
+        $contact = \App\Models\Contact::query()
+            ->where('phone', 'like', "%{$mobile10}")
+            ->first();
+
+        if ($contact) {
+            $updates = ['preferred_language' => $canonical];
+            if ($crmClientId && ! $contact->crm_client_id) {
+                $updates['crm_client_id'] = $crmClientId;
+            }
+            if ($customerName && ($contact->name === '' || str_starts_with($contact->name, 'Caller '))) {
+                $updates['name'] = $customerName;
+            }
+            $contact->update($updates);
+        } else {
+            \App\Models\Contact::query()->create([
+                'phone' => $mobile10,
+                'name' => trim((string) $customerName) ?: "Caller {$mobile10}",
+                'preferred_language' => $canonical,
+                'crm_client_id' => $crmClientId,
+                'tags' => 'Voice Language Profile',
+            ]);
+        }
+
+        // Ensure any already-scheduled or queued future calls for this customer also use their chosen language!
+        \App\Models\CallLog::query()
+            ->where('phone_number', 'like', "%{$mobile10}")
+            ->whereIn('status', ['scheduled', 'queued'])
+            ->update(['language' => $canonical]);
+
+        return $canonical;
+    }
 }

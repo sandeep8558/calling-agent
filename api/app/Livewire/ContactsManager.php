@@ -273,15 +273,19 @@ class ContactsManager extends Component
             ?? VoiceAgent::query()->value('id');
         $agent = VoiceAgent::find($agentId);
 
+        $rememberedLang = IndianLanguages::canonicalize($contact->preferred_language)
+            ?: IndianLanguages::recallForPhone($contact->phone);
+
         CallLog::query()->create([
             'voice_agent_id' => $agentId,
             'contact_id' => $contact->id,
+            'crm_client_id' => $contact->crm_client_id,
             'initiated_by' => Auth::id(),
             'direction' => 'outbound',
             'workflow_type' => $agent?->workflow_type ?? 'general',
             'phone_number' => $contact->phone,
             'contact_name' => $contact->name,
-            'language' => $contact->preferred_language ?: $agent?->language,
+            'language' => $rememberedLang ?: $agent?->language,
             'context_notes' => $contact->context_notes,
             'status' => 'queued',
             'outcome' => 'ongoing',
