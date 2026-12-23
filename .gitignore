@@ -6,6 +6,7 @@ __pycache__/
 venv/
 voice-worker/.env
 voice-worker/.tts_cache/
+voice-worker/models/*.onnx
 voice-worker/*.wav
 api/.env
 api/node_modules/

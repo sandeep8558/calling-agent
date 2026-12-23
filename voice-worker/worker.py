@@ -17,9 +17,10 @@ from typing import Dict, List, Optional, Tuple
 import requests
 from dotenv import load_dotenv
 
-from gemini_client import GeminiVoiceBrain
-from modem_ec200u import QuectelEC200UModem, compute_wav_energy, stitch_call_recording
-from tts_engine import SpeechSynthesizer
+from gemini_client import GeminiVoiceBrain, warm_gemini_connection
+from modem_ec200u import QuectelEC200UModem, stitch_call_recording
+from tts_engine import SpeechSynthesizer, warm_tts_connections
+from vad_audio import prepare_caller_audio
 
 
 load_dotenv()
@@ -114,9 +115,9 @@ def run_voice_conversation(
         locked_language = language
 
     base_language = agent.get("base_language") or agent.get("language") or ""
-    raw_listen = float(agent.get("listen_seconds") or settings.get("listen_seconds") or 3.2)
-    # Cap fixed listen window so conversational turns never have long dead-air pauses
-    listen_seconds = min(max(raw_listen, 2.4), 3.6)
+    raw_listen = float(agent.get("listen_seconds") or settings.get("listen_seconds") or 2.7)
+    # Crisp conversational listen window (2.3s - 3.0s) so turns never suffer long dead-air pauses
+    listen_seconds = min(max(raw_listen, 2.3), 3.0)
     max_turns = int(agent.get("max_turns") or settings.get("max_turns") or 10)
 
     gemini_key = (settings.get("gemini_api_key") or os.getenv("GEMINI_API_KEY") or "").strip()
@@ -166,7 +167,7 @@ def run_voice_conversation(
         if direction == "outbound":
             # Synthesize & upload greeting BEFORE dialing so greeting plays at 0ms on pickup!
             t_tts = time.time()
-            greet_wav, greet_dur = tts.synthesize_8k_wav(greeting_text)
+            greet_wav, greet_dur = tts.synthesize_8k_wav(greeting_text, language_hint=target_greet_lang)
             modem.upload_wav("turn.wav", greet_wav)
             print(f"[TTS] Greeting ready in {int((time.time() - t_tts) * 1000)}ms: {greeting_text!r}", flush=True)
 
@@ -206,9 +207,9 @@ def run_voice_conversation(
                 notify_sync({"status": "no_answer", "outcome": "unanswered", "summary": "Ring timeout (42s) without pickup."})
                 return
         else:
-            # Inbound call: synthesize greeting (instant 0.5ms if cached!) and answer immediately
+            # Inbound call: synthesize greeting (~0.5ms cached or ~200ms PyAV fast TTS) and answer immediately
             t_tts = time.time()
-            greet_wav, greet_dur = tts.synthesize_8k_wav(greeting_text)
+            greet_wav, greet_dur = tts.synthesize_8k_wav(greeting_text, language_hint=target_greet_lang)
             modem.upload_wav("turn.wav", greet_wav)
             print(f"[TTS] Inbound greeting ready in {int((time.time() - t_tts) * 1000)}ms", flush=True)
 
@@ -248,14 +249,19 @@ def run_voice_conversation(
                 break
 
             audio_segments.append(caller_wav)
-            peak, rms, dur = compute_wav_energy(caller_wav)
-            print(f"[Turn {turn_idx}/{max_turns}] Captured {dur:.1f}s in {rec_elapsed:.2f}s (peak={peak}, rms={rms})", flush=True)
+            t_turn0 = time.time()
+            has_speech, trimmed_audio, trimmed_mime, trimmed_dur, peak, rms = prepare_caller_audio(caller_wav)
+            print(
+                f"[Turn {turn_idx}/{max_turns}] Captured in {rec_elapsed:.2f}s -> "
+                f"VAD speech={has_speech} ({trimmed_dur:.1f}s {trimmed_mime}, {len(trimmed_audio)}B, peak={peak}, rms={rms})",
+                flush=True,
+            )
 
-            if peak < 1100 and rms < 115:
+            if not has_speech:
                 silence_count += 1
                 if silence_count >= 2:
                     bye_msg = "I could not hear a response, so I will disconnect now. Thank you!"
-                    bye_wav, bye_dur = tts.synthesize_8k_wav(bye_msg)
+                    bye_wav, bye_dur = tts.synthesize_8k_wav(bye_msg, language_hint=locked_language)
                     modem.upload_wav("turn.wav", bye_wav)
                     modem.play_wav_in_call("turn.wav", bye_dur)
                     audio_segments.append(bye_wav)
@@ -264,7 +270,7 @@ def run_voice_conversation(
                     break
                 else:
                     nudge_msg = "Hello, are you there?"
-                    nudge_wav, nudge_dur = tts.synthesize_8k_wav(nudge_msg)
+                    nudge_wav, nudge_dur = tts.synthesize_8k_wav(nudge_msg, language_hint=locked_language)
                     modem.upload_wav("turn.wav", nudge_wav)
                     modem.play_wav_in_call("turn.wav", nudge_dur)
                     audio_segments.append(nudge_wav)
@@ -272,9 +278,32 @@ def run_voice_conversation(
                     notify_async({"turn": {"role": "agent", "content": nudge_msg, "latency_ms": 0}})
                     continue
 
-            t_turn0 = time.time()
+            # Early-stream parallel TTS queue: starts TTS the millisecond "agent_reply" appears in Gemini's SSE stream!
+            seg_queue: "queue.Queue[Optional[Tuple[bytes, float]]]" = queue.Queue()
+            tts_started = threading.Event()
+
+            def _launch_parallel_tts(reply_str: str, lang_hint: str):
+                if tts_started.is_set() or not reply_str:
+                    return
+                tts_started.set()
+                early_ms = int((time.time() - t_turn0) * 1000)
+                print(f"  [SSE Early Reply @ {early_ms}ms] Starting parallel PyAV TTS [{lang_hint}]...", flush=True)
+
+                def _produce_tts():
+                    try:
+                        for seg_item in tts.stream_8k_wav_segments(reply_str, language_hint=lang_hint):
+                            if abort_requested:
+                                break
+                            seg_queue.put(seg_item)
+                    except Exception as tts_err:
+                        print(f"  [TTS Stream Error] {tts_err}", flush=True)
+                    finally:
+                        seg_queue.put(None)
+
+                _BG_EXECUTOR.submit(_produce_tts)
+
             ai_res = brain.process_caller_audio(
-                wav_bytes=caller_wav,
+                audio_bytes=trimmed_audio,
                 system_prompt=system_prompt,
                 language=locked_language or language,
                 history=history,
@@ -283,6 +312,8 @@ def run_voice_conversation(
                 workflow_type=workflow_type,
                 is_last_turn=(turn_idx == max_turns),
                 locked_language=locked_language,
+                audio_mime=trimmed_mime,
+                on_early_reply=_launch_parallel_tts,
             )
 
             caller_text = (ai_res.get("caller_transcript") or "").strip()
@@ -302,11 +333,11 @@ def run_voice_conversation(
                     print(f"  [Lang Lock] Customer language locked to: {locked_language!r}", flush=True)
 
             print(f"  Caller [{locked_language or selected_lang or 'auto'}]: {caller_text!r}", flush=True)
-            print(f"  Agent (Gemini {latency_ms}ms): {agent_reply!r} [end={end_call}]", flush=True)
+            print(f"  Agent (Gemini full JSON {latency_ms}ms): {agent_reply!r} [end={end_call}]", flush=True)
             if extracted_data:
                 print(f"  Extracted: {extracted_data}", flush=True)
 
-            # Fire Laravel DB sync in background thread immediately so TTS starts with 0ms wait!
+            # Fire Laravel DB sync in background thread immediately so audio playback starts with 0ms wait!
             if caller_text:
                 silence_count = 0
                 history.append({"role": "caller", "content": caller_text})
@@ -329,28 +360,15 @@ def run_voice_conversation(
                     }
                 )
 
-            # Real-time SSE Streaming TTS playback: starts playing Segment 1 at ~1.3s while Segment 2 finishes streaming!
             if agent_reply and not abort_requested:
-                seg_queue: "queue.Queue[Optional[Tuple[bytes, float]]]" = queue.Queue()
-
-                def _produce_tts():
-                    try:
-                        for seg_item in tts.stream_8k_wav_segments(agent_reply):
-                            if abort_requested:
-                                break
-                            seg_queue.put(seg_item)
-                    except Exception as tts_err:
-                        print(f"  [TTS Stream Error] {tts_err}", flush=True)
-                    finally:
-                        seg_queue.put(None)
-
-                _BG_EXECUTOR.submit(_produce_tts)
+                # Ensure TTS stream is launched even if early regex didn't trigger during SSE
+                _launch_parallel_tts(agent_reply, locked_language or selected_lang or language)
 
                 first_seg = True
                 total_pause_ms = 0
                 while not abort_requested:
                     try:
-                        item = seg_queue.get(timeout=11.0)
+                        item = seg_queue.get(timeout=9.0)
                     except queue.Empty:
                         break
                     if item is None:
@@ -422,6 +440,8 @@ def main():
     poll_interval = float(os.getenv("POLL_INTERVAL_SECONDS", "2.0"))
 
     print(f"Starting CallingAgent USB Voice Worker -> {args.api_url}", flush=True)
+    _BG_EXECUTOR.submit(warm_tts_connections)
+    _BG_EXECUTOR.submit(warm_gemini_connection, os.getenv("GEMINI_API_KEY", "").strip())
 
     while True:
         try:
