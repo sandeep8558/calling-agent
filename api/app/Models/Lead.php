@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\InfoleenaCrmService;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -14,7 +15,7 @@ class Lead extends Model
         'interested' => 'Interested',
         'callback_scheduled' => 'Callback Scheduled',
         'trial_started' => 'Free Trial Started',
-        'converted' => 'Converted to Client',
+        'converted' => 'Converted to CRM Client',
         'lost' => 'Not Interested',
     ];
 
@@ -37,6 +38,7 @@ class Lead extends Model
     protected function casts(): array
     {
         return [
+            'converted_client_id' => 'integer',
             'callback_at' => 'datetime',
             'last_called_at' => 'datetime',
         ];
@@ -47,40 +49,37 @@ class Lead extends Model
         return $this->belongsTo(Contact::class);
     }
 
-    public function convertedClient(): BelongsTo
-    {
-        return $this->belongsTo(CrmClient::class, 'converted_client_id');
-    }
-
     public function callLogs(): HasMany
     {
         return $this->hasMany(CallLog::class);
     }
 
-    public function convertToClient(string $planTier = '30-Day Free Trial', string $accountStatus = 'onboarding'): CrmClient
+    /**
+     * Push this Lead directly into crm.infoleena.com without storing a duplicate local CRM client row.
+     */
+    public function convertToRemoteCrmClient(): ?int
     {
-        $client = CrmClient::query()->updateOrCreate(
-            ['phone' => $this->phone],
-            [
-                'contact_id' => $this->contact_id,
-                'lead_id' => $this->id,
-                'name' => $this->name,
-                'email' => $this->email,
-                'company_name' => $this->business_name ?: "{$this->name} Turf",
-                'city' => $this->city,
-                'plan_tier' => $planTier,
-                'account_status' => $accountStatus,
-                'preferred_language' => $this->preferred_language,
-                'notes' => $this->notes,
-                'onboarded_at' => now(),
-            ]
-        );
+        $crm = app(InfoleenaCrmService::class);
+        $remoteClientId = $crm->upsertClientInCrm([
+            'name' => $this->name,
+            'company' => $this->business_name ?: "{$this->name} Turf",
+            'mobile' => $this->phone,
+            'email' => $this->email,
+            'city' => $this->city,
+            'source' => $this->source ?: 'CallingAgent Leads Pipeline',
+            'category' => 'Turf Booking',
+            'notes' => $this->notes,
+        ]);
 
         $this->update([
             'stage' => 'converted',
-            'converted_client_id' => $client->id,
+            'converted_client_id' => $remoteClientId,
         ]);
 
-        return $client;
+        if ($this->contact_id && $remoteClientId) {
+            Contact::whereKey($this->contact_id)->update(['crm_client_id' => $remoteClientId]);
+        }
+
+        return $remoteClientId;
     }
 }

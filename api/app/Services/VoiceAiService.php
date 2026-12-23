@@ -93,22 +93,29 @@ class VoiceAiService
             ->map(fn (array $m) => ($m['role'] === 'agent' ? 'Agent' : 'Caller').': '.$m['content'])
             ->implode("\n");
 
+        $istNow = now('Asia/Kolkata')->format('Y-m-d H:i:s (l)');
+        $rescheduleFields = '"reschedule_at" (strict "YYYY-MM-DD HH:MM:SS" 24-hour IST timestamp if caller asks to reschedule/call back later, else ""), "reschedule_reason"';
+
         $workflow = $agent->workflow_type ?: 'general';
         $extractionSchema = match ($workflow) {
-            'onboarding' => '"extracted_data": object with keys {"owner_name", "turf_name", "city", "sports", "surface_type", "operating_hours", "weekday_price", "weekend_price", "send_whatsapp_invite" (boolean — true when owner is ready to receive WhatsApp onboarding bot)} (leave unknown fields empty string "")',
-            'marketing' => '"extracted_data": object with keys {"owner_name", "turf_name", "city", "court_count", "current_booking_method", "callback_time", "send_whatsapp_invite" (boolean — true if owner wants WhatsApp trial link/details)}',
-            'resolution' => '"extracted_data": object with keys {"caller_type" ("player" or "turf_owner"), "issue_category" ("booking", "payment_refund", "cancellation", "payout_wallet", "slot_lock", "onboarding_help", "other"), "booking_reference", "resolution_provided", "needs_escalation" (boolean), "send_whatsapp_invite" (boolean)}',
-            default => '"extracted_data": object with any structured details mentioned by the caller',
+            'onboarding' => '"extracted_data": object with keys {"owner_name", "turf_name", "city", "sports", "surface_type", "operating_hours", "weekday_price", "weekend_price", "send_whatsapp_invite" (boolean), '.$rescheduleFields.'}',
+            'marketing' => '"extracted_data": object with keys {"owner_name", "turf_name", "city", "court_count", "current_booking_method", "callback_time", "send_whatsapp_invite" (boolean), '.$rescheduleFields.'}',
+            'resolution' => '"extracted_data": object with keys {"caller_type" ("player" or "turf_owner"), "issue_category" ("booking", "payment_refund", "cancellation", "payout_wallet", "slot_lock", "onboarding_help", "other"), "booking_reference", "resolution_provided", "needs_escalation" (boolean), "send_whatsapp_invite" (boolean), '.$rescheduleFields.'}',
+            default => '"extracted_data": object with keys {'.$rescheduleFields.'} plus any structured details mentioned by the caller',
         };
 
         $instruction = <<<PROMPT
-You are a real-time AI Phone Calling Agent in India conducting a live voice conversation for turf.infoleena.com.
+You are a real-time AI Phone Calling Agent in India conducting a live voice conversation for turf.infoleena.com & crm.infoleena.com.
+Current Date & Time (IST, Asia/Kolkata): {$istNow}
 Agent Name: {$agent->name} (Workflow: {$workflow})
 Agent Instructions:
 {$agent->system_prompt}
 
 Language Directive ({$targetLanguage}):
 {$languageRule}
+
+CALL RESCHEDULING RULE:
+If the caller says they are busy or asks you to call back later / another day / specific time (in ANY Indian language), politely confirm the callback time in their language, set "outcome": "callback_requested", set "end_call": true, and set extracted_data.reschedule_at to exact "YYYY-MM-DD HH:MM:SS" (24-hour IST relative to Current Date & Time) along with extracted_data.reschedule_reason.
 
 Conversation So Far:
 {$transcriptSoFar}

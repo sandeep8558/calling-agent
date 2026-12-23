@@ -4,10 +4,10 @@ namespace App\Livewire;
 
 use App\Models\AiTask;
 use App\Models\Contact;
-use App\Models\CrmClient;
 use App\Models\GoogleAccount;
 use App\Models\Lead;
 use App\Services\AiTaskPlannerService;
+use App\Services\InfoleenaCrmService;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
@@ -184,7 +184,7 @@ class AiTaskCenter extends Component
         }, "ai-task-report-{$task->id}.csv");
     }
 
-    public function render(AiTaskPlannerService $planner)
+    public function render(AiTaskPlannerService $planner, InfoleenaCrmService $crm)
     {
         $activeTask = $this->activeTaskId
             ? AiTask::with(['agent', 'callLogs.messages'])->find($this->activeTaskId)
@@ -195,11 +195,15 @@ class AiTaskCenter extends Component
             $activeTask->refresh()->load(['agent', 'callLogs.messages']);
         }
 
+        $liveClients = $crm->isConfigured()
+            ? collect($crm->fetchClients(['per_page' => 80])['items'] ?? [])
+            : collect();
+
         return view('livewire.ai-task-center', [
             'googleAccounts' => GoogleAccount::where('user_id', Auth::id())->orderBy('id')->get(),
             'contacts' => Contact::with('googleAccount')->orderBy('name')->limit(80)->get(),
             'leads' => Lead::query()->orderBy('name')->limit(80)->get(),
-            'clients' => CrmClient::query()->orderBy('company_name')->limit(80)->get(),
+            'clients' => $liveClients,
             'tasks' => AiTask::query()->latest()->limit(15)->get(),
             'activeTask' => $activeTask,
         ]);

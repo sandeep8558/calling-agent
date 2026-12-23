@@ -15,6 +15,7 @@ class CallLog extends Model
         'contact_id',
         'lead_id',
         'crm_client_id',
+        'crm_followup_id',
         'initiated_by',
         'direction',
         'workflow_type',
@@ -23,6 +24,7 @@ class CallLog extends Model
         'language',
         'context_notes',
         'status',
+        'scheduled_for',
         'outcome',
         'should_hangup',
         'duration_seconds',
@@ -41,6 +43,9 @@ class CallLog extends Model
     protected function casts(): array
     {
         return [
+            'crm_client_id' => 'integer',
+            'crm_followup_id' => 'integer',
+            'scheduled_for' => 'datetime',
             'should_hangup' => 'boolean',
             'duration_seconds' => 'integer',
             'extracted_data' => 'array',
@@ -72,11 +77,6 @@ class CallLog extends Model
     public function lead(): BelongsTo
     {
         return $this->belongsTo(Lead::class);
-    }
-
-    public function crmClient(): BelongsTo
-    {
-        return $this->belongsTo(CrmClient::class);
     }
 
     public function initiator(): BelongsTo

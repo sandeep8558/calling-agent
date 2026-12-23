@@ -156,8 +156,7 @@ class TurfPlatformService
      */
     public function syncCallToCrm(CallLog $call): bool
     {
-        // If this call matches an existing synced crm.infoleena.com Client, log directly to /api/clients/{id}/communications
-        if (app(InfoleenaCrmService::class)->logCallCommunication($call)) {
+        if ($call->crm_synced) {
             return true;
         }
 
@@ -207,10 +206,12 @@ class TurfPlatformService
                 ]);
 
             if ($resp->successful()) {
-                $call->update(['crm_synced' => true]);
-                if (($extId = (int) $resp->json('client_id')) > 0 && $call->crmClient && ! $call->crmClient->external_crm_id) {
-                    $call->crmClient->update(['external_crm_id' => $extId, 'crm_synced_at' => now()]);
+                $updates = ['crm_synced' => true];
+                if (($extId = (int) $resp->json('client_id')) > 0 && ! $call->crm_client_id) {
+                    $updates['crm_client_id'] = $extId;
                 }
+                $call->update($updates);
+                app(InfoleenaCrmService::class)->flushShortCaches();
 
                 return true;
             }

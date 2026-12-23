@@ -105,15 +105,15 @@
                         </div>
 
                         <div>
-                            <div class="text-xs font-semibold text-indigo-600 dark:text-indigo-400 mb-2">CRM Clients ({{ $clients->count() }})</div>
+                            <div class="text-xs font-semibold text-indigo-600 dark:text-indigo-400 mb-2">Live CRM Clients ({{ $clients->count() }})</div>
                             <div class="max-h-36 overflow-y-auto space-y-1.5 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                                 @forelse ($clients as $cl)
                                     <label class="flex items-center gap-2 text-xs cursor-pointer">
-                                        <input type="checkbox" wire:model="selected_client_ids" value="{{ $cl->id }}" class="rounded border-slate-300 text-indigo-600">
-                                        <span class="font-semibold text-slate-800 dark:text-slate-200 truncate">{{ $cl->company_name ?: $cl->name }}</span>
+                                        <input type="checkbox" wire:model="selected_client_ids" value="{{ $cl['id'] }}" class="rounded border-slate-300 text-indigo-600">
+                                        <span class="font-semibold text-slate-800 dark:text-slate-200 truncate">#{{ $cl['id'] }} {{ $cl['company'] ?: $cl['name'] }}</span>
                                     </label>
                                 @empty
-                                    <div class="text-[11px] text-slate-400 py-2">No CRM clients yet.</div>
+                                    <div class="text-[11px] text-slate-400 py-2">Connect crm.infoleena.com first.</div>
                                 @endforelse
                             </div>
                         </div>

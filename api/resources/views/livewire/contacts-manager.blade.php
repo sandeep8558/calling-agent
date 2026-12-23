@@ -299,12 +299,12 @@
                                     @else
                                         <a href="{{ route('leads') }}" wire:navigate class="px-2 py-1 rounded-lg bg-amber-100/70 dark:bg-amber-950 text-amber-800 dark:text-amber-300 text-[11px] font-semibold">Lead ✓</a>
                                     @endif
-                                    @if (! $contact->crmClient)
+                                    @if (! $contact->crm_client_id)
                                         <button wire:click="promoteToClient({{ $contact->id }})" type="button" class="px-2.5 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-100">
                                             + Client
                                         </button>
                                     @else
-                                        <a href="{{ route('clients') }}" wire:navigate class="px-2 py-1 rounded-lg bg-indigo-100/70 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-300 text-[11px] font-semibold">Client ✓</a>
+                                        <a href="{{ route('clients') }}" wire:navigate class="px-2 py-1 rounded-lg bg-indigo-100/70 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-300 text-[11px] font-semibold">CRM #{{ $contact->crm_client_id }} ✓</a>
                                     @endif
                                     <button wire:click="edit({{ $contact->id }})" type="button" class="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium">Edit</button>
                                     <button wire:click="deleteContact({{ $contact->id }})" wire:confirm="Delete this contact?" type="button" class="text-xs text-rose-500 hover:underline">Delete</button>

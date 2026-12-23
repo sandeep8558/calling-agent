@@ -12,6 +12,7 @@ class Contact extends Model
     protected $fillable = [
         'google_account_id',
         'google_resource_name',
+        'crm_client_id',
         'name',
         'phone',
         'email',
@@ -26,6 +27,7 @@ class Contact extends Model
     protected function casts(): array
     {
         return [
+            'crm_client_id' => 'integer',
             'last_called_at' => 'datetime',
         ];
     }
@@ -38,11 +40,6 @@ class Contact extends Model
     public function lead(): HasOne
     {
         return $this->hasOne(Lead::class);
-    }
-
-    public function crmClient(): HasOne
-    {
-        return $this->hasOne(CrmClient::class);
     }
 
     public function callLogs(): HasMany

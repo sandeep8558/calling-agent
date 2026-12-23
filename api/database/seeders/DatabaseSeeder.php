@@ -4,7 +4,6 @@ namespace Database\Seeders;
 
 use App\Models\AiSetting;
 use App\Models\Contact;
-use App\Models\CrmClient;
 use App\Models\Lead;
 use App\Models\User;
 use App\Support\TurfAgentsProvisioner;

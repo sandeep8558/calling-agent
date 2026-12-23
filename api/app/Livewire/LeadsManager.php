@@ -176,8 +176,8 @@ class LeadsManager extends Component
 
         $lead = Lead::findOrFail($leadId);
         if ($newStage === 'converted') {
-            $lead->convertToClient();
-            session()->flash('msg', "Converted '{$lead->name}' into an active CRM Client!");
+            $remoteId = $lead->convertToRemoteCrmClient();
+            session()->flash('msg', "Converted '{$lead->name}' directly into crm.infoleena.com".($remoteId ? " (Client #{$remoteId})" : '').'!');
 
             return;
         }
@@ -229,8 +229,8 @@ class LeadsManager extends Component
     public function convertLeadToClient(int $leadId): void
     {
         $lead = Lead::findOrFail($leadId);
-        $client = $lead->convertToClient();
-        session()->flash('msg', "Converted '{$lead->name}' to CRM Client ({$client->company_name})!");
+        $remoteId = $lead->convertToRemoteCrmClient();
+        session()->flash('msg', "Converted '{$lead->name}' directly into crm.infoleena.com".($remoteId ? " (Client #{$remoteId})" : '').'!');
     }
 
     public function deleteLead(int $leadId): void
@@ -248,7 +248,7 @@ class LeadsManager extends Component
 
         $totalLeads = array_sum($rawStageCounts);
 
-        $leads = Lead::with(['convertedClient:id,company_name,account_status'])
+        $leads = Lead::query()
             ->when($this->stageFilter !== '', fn ($q) => $q->where('stage', $this->stageFilter))
             ->when($this->search !== '', function ($q) {
                 $s = "%{$this->search}%";

@@ -4,9 +4,9 @@ namespace App\Livewire;
 
 use App\Models\CallLog;
 use App\Models\Contact;
-use App\Models\CrmClient;
 use App\Models\Lead;
 use App\Models\VoiceAgent;
+use App\Services\InfoleenaCrmService;
 use App\Services\TurfPlatformService;
 use App\Support\IndianLanguages;
 use App\Support\TurfAgentsProvisioner;
@@ -65,24 +65,23 @@ class TurfWorkflowsHub extends Component
             ]
         );
 
-        $client = CrmClient::query()->updateOrCreate(
-            ['phone' => $contact->phone],
-            [
-                'contact_id' => $contact->id,
-                'name' => $contact->name,
-                'company_name' => trim($this->onb_turf_hint) ?: "{$contact->name} Turf",
-                'plan_tier' => '30-Day Free Trial',
-                'account_status' => 'onboarding',
-                'preferred_language' => $this->onb_language,
-                'notes' => $contact->context_notes,
-                'onboarded_at' => now(),
-            ]
-        );
+        $remoteClientId = app(InfoleenaCrmService::class)->upsertClientInCrm([
+            'name' => $contact->name,
+            'company' => trim($this->onb_turf_hint) ?: "{$contact->name} Turf",
+            'mobile' => $contact->phone,
+            'source' => 'CallingAgent Onboarding Hub',
+            'category' => 'Turf Booking',
+            'notes' => $contact->context_notes,
+        ]);
+
+        if ($remoteClientId) {
+            $contact->update(['crm_client_id' => $remoteClientId]);
+        }
 
         CallLog::query()->create([
             'voice_agent_id' => $agent->id,
             'contact_id' => $contact->id,
-            'crm_client_id' => $client->id,
+            'crm_client_id' => $remoteClientId,
             'initiated_by' => Auth::id(),
             'direction' => 'outbound',
             'workflow_type' => 'onboarding',

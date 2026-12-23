@@ -6,10 +6,10 @@ use App\Http\Controllers\Controller;
 use App\Models\AiSetting;
 use App\Models\CallLog;
 use App\Models\Contact;
-use App\Models\CrmClient;
 use App\Models\Lead;
 use App\Models\VoiceAgent;
 use App\Services\AiTaskPlannerService;
+use App\Services\InfoleenaCrmService;
 use App\Services\TurfPlatformService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -28,7 +28,7 @@ class BridgeController extends Controller
         return $setting;
     }
 
-    public function heartbeat(Request $request, TurfPlatformService $turfPlatform): JsonResponse
+    public function heartbeat(Request $request, TurfPlatformService $turfPlatform, InfoleenaCrmService $crm): JsonResponse
     {
         $setting = $this->authorizeBridge($request);
 
@@ -50,12 +50,16 @@ class BridgeController extends Controller
             'last_heartbeat_at' => now(),
         ]);
 
+        // Automatically promote any due scheduled/rescheduled calls & due CRM call follow-ups
+        $crm->dispatchDueScheduledCalls();
+
         $nextCallPayload = null;
         if (! $request->input('active_call_id') && $setting->modem_connected) {
             $queuedCall = CallLog::with(['agent', 'contact', 'aiTask'])
                 ->where('direction', 'outbound')
                 ->where('status', 'queued')
                 ->where('should_hangup', false)
+                ->where(fn ($q) => $q->whereNull('scheduled_for')->orWhere('scheduled_for', '<=', now()))
                 ->orderBy('id')
                 ->first();
 
@@ -202,9 +206,10 @@ class BridgeController extends Controller
             ]);
         }
 
-        // Sync call outcome into Leads Pipeline and CRM Clients automatically
+        // Sync call outcome into local Leads Pipeline when applicable (zero local CRM client duplication)
         if ($callLog->status === 'completed' && $callLog->answered_at) {
             $extracted = is_array($callLog->extracted_data) ? $callLog->extracted_data : [];
+            $rawReschedule = trim((string) ($extracted['reschedule_at'] ?? $extracted['callback_time'] ?? ''));
 
             if ($callLog->workflow_type === 'marketing' || $callLog->lead_id) {
                 $stage = match ($callLog->outcome) {
@@ -213,12 +218,17 @@ class BridgeController extends Controller
                     'not_interested' => 'lost',
                     default => 'attempted',
                 };
+                $callbackAt = ($callLog->outcome === 'callback_requested' || $rawReschedule !== '')
+                    ? app(InfoleenaCrmService::class)->parseRescheduleTimeIst($rawReschedule)
+                    : null;
+
                 $lead = $callLog->lead ?: Lead::query()->where('phone', $callLog->phone_number)->first();
                 if ($lead) {
                     $lead->update([
                         'stage' => $lead->stage === 'converted' ? 'converted' : $stage,
                         'business_name' => $extracted['turf_name'] ?? $lead->business_name,
                         'city' => $extracted['city'] ?? $lead->city,
+                        'callback_at' => $callbackAt ?: $lead->callback_at,
                         'notes' => $callLog->summary ?: $lead->notes,
                         'last_called_at' => now(),
                     ]);
@@ -232,53 +242,22 @@ class BridgeController extends Controller
                         'source' => 'Outbound AI Call',
                         'preferred_language' => $callLog->language,
                         'stage' => $stage,
+                        'callback_at' => $callbackAt,
                         'notes' => $callLog->summary,
                         'last_called_at' => now(),
                     ]);
                     $callLog->update(['lead_id' => $newLead->id]);
                 }
             }
-
-            if ($callLog->workflow_type === 'onboarding' && (! empty($extracted['turf_name']) || ! empty($extracted['weekday_price']) || $callLog->crm_client_id)) {
-                $client = $callLog->crmClient ?: CrmClient::query()->where('phone', $callLog->phone_number)->first();
-                $turfDetails = array_filter([
-                    'sports' => $extracted['sports'] ?? null,
-                    'surface_type' => $extracted['surface_type'] ?? null,
-                    'operating_hours' => $extracted['operating_hours'] ?? null,
-                    'weekday_price' => $extracted['weekday_price'] ?? null,
-                    'weekend_price' => $extracted['weekend_price'] ?? null,
-                ]);
-
-                if ($client) {
-                    $client->update([
-                        'company_name' => $extracted['turf_name'] ?? $client->company_name,
-                        'city' => $extracted['city'] ?? $client->city,
-                        'turf_details' => array_merge($client->turf_details ?? [], $turfDetails),
-                        'notes' => $callLog->summary ?: $client->notes,
-                        'last_called_at' => now(),
-                    ]);
-                } else {
-                    $newClient = CrmClient::query()->create([
-                        'contact_id' => $callLog->contact_id,
-                        'lead_id' => $callLog->lead_id,
-                        'name' => $extracted['owner_name'] ?? $callLog->contact_name ?: 'Turf Partner',
-                        'phone' => $callLog->phone_number,
-                        'company_name' => $extracted['turf_name'] ?? null,
-                        'city' => $extracted['city'] ?? null,
-                        'plan_tier' => '30-Day Free Trial',
-                        'account_status' => 'onboarding',
-                        'preferred_language' => $callLog->language,
-                        'turf_details' => $turfDetails,
-                        'notes' => $callLog->summary,
-                        'onboarded_at' => now(),
-                        'last_called_at' => now(),
-                    ]);
-                    $callLog->update(['crm_client_id' => $newClient->id]);
-                }
-            }
         }
 
-        // Post-call automatic turf.infoleena.com WhatsApp Bot & crm.infoleena.com Lead Sync
+        // Live crm.infoleena.com Interaction Logging, Follow-Up Completion & Autonomous AI Call Rescheduling
+        if (in_array($callLog->status, ['completed', 'no_answer'], true)) {
+            app(InfoleenaCrmService::class)->syncCompletedCallAndMaybeReschedule($callLog);
+            $callLog->refresh();
+        }
+
+        // Post-call automatic turf.infoleena.com WhatsApp Bot & crm.infoleena.com Lead Intake (for brand-new numbers)
         if ($callLog->status === 'completed' && $setting->auto_sync_turf_webhooks && $callLog->answered_at) {
             $extracted = is_array($callLog->extracted_data) ? $callLog->extracted_data : [];
             $agent = $callLog->agent;

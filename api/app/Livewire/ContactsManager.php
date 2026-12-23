@@ -5,11 +5,11 @@ namespace App\Livewire;
 use App\Models\AiSetting;
 use App\Models\CallLog;
 use App\Models\Contact;
-use App\Models\CrmClient;
 use App\Models\GoogleAccount;
 use App\Models\Lead;
 use App\Models\VoiceAgent;
 use App\Services\GoogleContactsService;
+use App\Services\InfoleenaCrmService;
 use App\Support\IndianLanguages;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Layout;
@@ -309,24 +309,25 @@ class ContactsManager extends Component
         session()->flash('msg', "Added '{$contact->name}' to Leads Pipeline!");
     }
 
-    public function promoteToClient(int $contactId): void
+    public function promoteToClient(int $contactId, InfoleenaCrmService $crm): void
     {
         $contact = Contact::findOrFail($contactId);
-        CrmClient::query()->updateOrCreate(
-            ['phone' => $contact->phone],
-            [
-                'contact_id' => $contact->id,
-                'name' => $contact->name,
-                'email' => $contact->email,
-                'company_name' => $contact->company ?: "{$contact->name} Turf",
-                'preferred_language' => $contact->preferred_language,
-                'notes' => $contact->context_notes,
-                'plan_tier' => '30-Day Free Trial',
-                'account_status' => 'active',
-                'onboarded_at' => now(),
-            ]
-        );
-        session()->flash('msg', "Added '{$contact->name}' to CRM Clients!");
+        $remoteId = $crm->upsertClientInCrm([
+            'name' => $contact->name,
+            'company' => $contact->company ?: "{$contact->name} Turf",
+            'mobile' => $contact->phone,
+            'email' => $contact->email,
+            'source' => $contact->googleAccount ? ('Google Contacts: '.$contact->googleAccount->email) : 'CallingAgent Contacts',
+            'category' => 'Turf Booking',
+            'notes' => $contact->context_notes,
+        ]);
+
+        if ($remoteId) {
+            $contact->update(['crm_client_id' => $remoteId]);
+            session()->flash('msg', "Pushed '{$contact->name}' directly to crm.infoleena.com (Client #{$remoteId})!");
+        } else {
+            session()->flash('err', 'Could not push contact to crm.infoleena.com — check CRM API connection.');
+        }
     }
 
     public function deleteContact(int $id): void
@@ -336,7 +337,7 @@ class ContactsManager extends Component
 
     public function render(GoogleContactsService $google)
     {
-        $contacts = Contact::with(['googleAccount', 'lead:id,contact_id,stage', 'crmClient:id,contact_id,account_status'])
+        $contacts = Contact::with(['googleAccount', 'lead:id,contact_id,stage'])
             ->when($this->accountFilter === 'manual', fn ($q) => $q->whereNull('google_account_id'))
             ->when(is_numeric($this->accountFilter), fn ($q) => $q->where('google_account_id', (int) $this->accountFilter))
             ->when($this->search !== '', function ($q) {

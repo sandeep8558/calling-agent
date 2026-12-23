@@ -5,9 +5,9 @@ namespace App\Livewire;
 use App\Models\AiSetting;
 use App\Models\CallLog;
 use App\Models\Contact;
-use App\Models\CrmClient;
 use App\Models\Lead;
 use App\Models\VoiceAgent;
+use App\Services\InfoleenaCrmService;
 use App\Support\IndianLanguages;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Layout;
@@ -59,13 +59,13 @@ class CommandCenter extends Component
         $short = strlen($digits) > 10 ? substr($digits, -10) : $digits;
         $contact = $short !== '' ? Contact::query()->where('phone', 'like', "%{$short}")->first() : null;
         $lead = $short !== '' ? Lead::query()->where('phone', 'like', "%{$short}")->first() : null;
-        $client = $short !== '' ? CrmClient::query()->where('phone', 'like', "%{$short}")->first() : null;
+        $remoteClient = $short !== '' ? app(InfoleenaCrmService::class)->findClientByPhone($short) : null;
 
         CallLog::query()->create([
             'voice_agent_id' => $this->voice_agent_id,
             'contact_id' => $contact?->id,
             'lead_id' => $lead?->id,
-            'crm_client_id' => $client?->id,
+            'crm_client_id' => $remoteClient['id'] ?? $contact?->crm_client_id,
             'initiated_by' => Auth::id(),
             'direction' => 'outbound',
             'workflow_type' => $agent?->workflow_type ?? 'general',
@@ -97,7 +97,7 @@ class CommandCenter extends Component
         $call->update($updates);
     }
 
-    public function render()
+    public function render(InfoleenaCrmService $crm)
     {
         $setting = AiSetting::current();
         $liveCall = CallLog::with(['agent', 'messages'])
@@ -116,10 +116,11 @@ class CommandCenter extends Component
             'stats' => [
                 'total_calls' => CallLog::count(),
                 'completed_calls' => CallLog::where('status', 'completed')->count(),
+                'scheduled_calls' => CallLog::where('status', 'scheduled')->count(),
                 'active_agents' => VoiceAgent::where('is_active', true)->count(),
                 'total_contacts' => Contact::count(),
                 'total_leads' => Lead::count(),
-                'total_clients' => CrmClient::count(),
+                'total_clients' => $crm->totalClientsCount(),
             ],
         ]);
     }

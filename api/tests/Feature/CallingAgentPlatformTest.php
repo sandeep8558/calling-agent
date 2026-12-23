@@ -351,16 +351,46 @@ class CallingAgentPlatformTest extends TestCase
         $hb->assertOk()->assertJsonPath('next_outbound_call.language', 'Marathi (मराठी)');
     }
 
-    public function test_separate_contacts_leads_and_crm_clients_lifecycle_and_post_call_sync(): void
+    public function test_separate_contacts_leads_and_zero_storage_live_crm_clients_lifecycle(): void
     {
         Http::fake([
+            'https://crm.infoleena.com/api/clients/check-duplicate' => Http::response([
+                'status' => true,
+                'duplicate' => false,
+                'client' => null,
+            ], 200),
+            'https://crm.infoleena.com/api/webhooks/lead-intake' => Http::response([
+                'status' => 'LEAD_INGESTED',
+                'client_id' => 26,
+            ], 201),
+            'https://crm.infoleena.com/api/clients*' => Http::response([
+                'status' => true,
+                'clients' => [
+                    'current_page' => 1,
+                    'last_page' => 1,
+                    'total' => 1,
+                    'data' => [[
+                        'id' => 26,
+                        'name' => 'Ajay Kulkarni',
+                        'company' => 'Kalyan Turf Club',
+                        'mobile' => '9833001122',
+                        'city' => 'Kalyan',
+                        'interest_rating' => 7,
+                        'conversion_score' => 6,
+                        'conversion_band' => 'Warm',
+                        'notes' => 'Has 3 box cricket pitches in Kalyan.',
+                        'categories' => [['name' => 'Turf Booking']],
+                        'status' => ['id' => 1, 'name' => 'New'],
+                        'source' => ['id' => 9, 'name' => 'TurfBooking Platform'],
+                    ]],
+                ],
+            ], 200),
             'https://turf.infoleena.com/*' => Http::response(['ok' => true, 'session_id' => 11], 200),
-            'https://crm.infoleena.com/*' => Http::response(['ok' => true], 200),
             'https://generativelanguage.googleapis.com/*' => Http::response([
                 'candidates' => [[
                     'content' => ['parts' => [[
                         'text' => json_encode([
-                            'title' => 'Follow up on Sales Leads',
+                            'title' => 'Follow up on Sales Leads and Live CRM Clients',
                             'workflow_type' => 'marketing',
                             'targets' => [],
                         ]),
@@ -370,10 +400,16 @@ class CallingAgentPlatformTest extends TestCase
         ]);
 
         $this->seed();
+        $this->assertFalse(\Illuminate\Support\Facades\Schema::hasTable('crm_clients'));
+
         $user = User::where('mobile', '9664588677')->firstOrFail();
         $setting = AiSetting::current();
+        $setting->update([
+            'crm_base_url' => 'https://crm.infoleena.com',
+            'crm_api_token' => 'crm_live_tok',
+        ]);
 
-        // 1. Create a pure Contact, promote to Lead, then convert Lead -> CRM Client
+        // 1. Create a Contact, promote to Lead, then convert Lead -> remote crm.infoleena.com Client (zero local client storage!)
         $contact = \App\Models\Contact::create([
             'name' => 'Ajay Kulkarni',
             'phone' => '9833001122',
@@ -388,7 +424,6 @@ class CallingAgentPlatformTest extends TestCase
 
         $lead = \App\Models\Lead::where('phone', '9833001122')->firstOrFail();
         $this->assertSame($contact->id, $lead->contact_id);
-        $this->assertSame('Kalyan Turf Club', $lead->business_name);
         $this->assertSame('new', $lead->stage);
 
         \Livewire\Livewire::actingAs($user)
@@ -397,13 +432,10 @@ class CallingAgentPlatformTest extends TestCase
 
         $lead->refresh();
         $this->assertSame('converted', $lead->stage);
-        $this->assertNotNull($lead->converted_client_id);
+        $this->assertSame(26, $lead->converted_client_id);
+        $this->assertSame(26, $contact->fresh()->crm_client_id);
 
-        $client = \App\Models\CrmClient::findOrFail($lead->converted_client_id);
-        $this->assertSame('Kalyan Turf Club', $client->company_name);
-        $this->assertSame('30-Day Free Trial', $client->plan_tier);
-
-        // 2. Post-call sync from BridgeController creates/updates Lead on marketing call and CrmClient on onboarding call
+        // 2. Post-call sync from BridgeController creates/updates Lead on marketing call
         $marketingAgent = VoiceAgent::where('workflow_type', 'marketing')->firstOrFail();
         $mktCall = CallLog::create([
             'voice_agent_id' => $marketingAgent->id,
@@ -434,14 +466,14 @@ class CallingAgentPlatformTest extends TestCase
             'stage' => 'interested',
         ]);
 
-        // 3. AI Task Planner can target specific Leads and CRM Clients directly
+        // 3. AI Task Planner targets local Sales Leads and LIVE crm.infoleena.com Clients directly
         $newLead = \App\Models\Lead::where('phone', '9811223344')->firstOrFail();
         $planner = app(\App\Services\AiTaskPlannerService::class);
         $task = $planner->createPlan(
-            taskPrompt: 'Call selected leads and active clients to share weekend tournament feature update.',
+            taskPrompt: 'Call selected leads and live CRM clients.',
             userId: $user->id,
             selectedLeadIds: [$newLead->id],
-            selectedClientIds: [$client->id]
+            selectedClientIds: [26]
         );
         $this->assertSame(2, $task->total_calls);
 
@@ -453,113 +485,90 @@ class CallingAgentPlatformTest extends TestCase
         ]);
         $this->assertDatabaseHas('call_logs', [
             'ai_task_id' => $executed->id,
-            'crm_client_id' => $client->id,
+            'crm_client_id' => 26,
             'phone_number' => '9833001122',
         ]);
     }
 
-    public function test_infoleena_crm_syncs_remote_clients_and_logs_completed_voice_calls(): void
+    public function test_ai_agent_reschedules_call_in_live_crm_and_auto_dials_at_rescheduled_time(): void
     {
+        $rescheduledIst = now('Asia/Kolkata')->addHours(3)->setSecond(0);
+        $rescheduledStr = $rescheduledIst->format('Y-m-d H:i:s');
+
         Http::fake([
-            'https://crm.infoleena.com/api/login' => Http::response([
+            'https://crm.infoleena.com/api/follow-ups/today' => Http::response([
                 'status' => true,
-                'token' => 'crm_sanctum_tok_live',
+                'today_count' => 0,
+                'overdue_count' => 0,
+                'today' => [],
+                'overdue' => [],
             ], 200),
             'https://crm.infoleena.com/api/clients/23/communications' => Http::response([
                 'status' => true,
+                'communication' => ['id' => 91],
+                'follow_up' => ['id' => 55, 'client_id' => 23, 'due_at' => $rescheduledIst->toIso8601String()],
                 'client_scores' => [
-                    'interest_rating' => 9,
-                    'conversion_score' => 8,
-                    'conversion_band' => 'Hot',
+                    'interest_rating' => 8,
+                    'conversion_score' => 6,
+                    'conversion_band' => 'Warm',
                 ],
             ], 201),
-            'https://crm.infoleena.com/api/clients*' => Http::response([
-                'status' => true,
-                'clients' => [
-                    'current_page' => 1,
-                    'last_page' => 1,
-                    'total' => 2,
-                    'data' => [
-                        [
-                            'id' => 23,
-                            'name' => 'AURA - BY : JIVAN JYOTI',
-                            'company' => null,
-                            'mobile' => '6378265741',
-                            'whatsapp_number' => '6378265741',
-                            'city' => 'Ghatol',
-                            'interest_rating' => 8,
-                            'conversion_score' => 6,
-                            'conversion_band' => 'Warm',
-                            'notes' => 'Owns sports turf venue',
-                            'categories' => [['name' => 'Turf Booking']],
-                            'status' => ['name' => 'New', 'slug' => 'new', 'segment_type' => 'open'],
-                            'source' => ['name' => 'Facebook Lead Ads'],
-                        ],
-                        [
-                            'id' => 21,
-                            'name' => 'Swapnil Rawool Cricket Academy Center 2',
-                            'company' => 'Swapnil Rawool Cricket Academy Center 2',
-                            'mobile' => '09922604703',
-                            'interest_rating' => 0,
-                            'conversion_score' => 0,
-                            'conversion_band' => 'Cold',
-                            'categories' => [['name' => 'Turf Booking']],
-                            'status' => ['name' => 'New', 'slug' => 'new', 'segment_type' => 'open'],
-                            'source' => ['name' => 'Google Maps'],
-                        ],
-                    ],
-                ],
-            ], 200),
             'https://turf.infoleena.com/*' => Http::response(['ok' => true], 200),
         ]);
 
         $this->seed();
         $setting = AiSetting::current();
-
-        $crmService = app(\App\Services\InfoleenaCrmService::class);
-        $crmService->authenticate('sandeep198558@gmail.com', 'password');
-        $stats = $crmService->syncClients(removeLocalUnsynced: true);
-
-        $this->assertSame(2, $stats['total_remote']);
-        $this->assertSame(2, \App\Models\CrmClient::count());
-        $this->assertDatabaseHas('crm_clients', [
-            'external_crm_id' => 23,
-            'phone' => '6378265741',
-            'crm_source' => 'Facebook Lead Ads',
-            'conversion_band' => 'Warm',
-        ]);
-        // Leading 0 normalized to clean 10-digit Indian mobile for VoLTE modem dialing
-        $this->assertDatabaseHas('crm_clients', [
-            'external_crm_id' => 21,
-            'phone' => '9922604703',
-            'crm_source' => 'Google Maps',
+        $setting->update([
+            'crm_base_url' => 'https://crm.infoleena.com',
+            'crm_api_token' => 'crm_sanctum_tok_live',
         ]);
 
-        // Completing a voice call with CRM client #23 logs communication & updates Hot rating
-        $aura = \App\Models\CrmClient::where('external_crm_id', 23)->firstOrFail();
         $agent = VoiceAgent::where('workflow_type', 'onboarding')->firstOrFail();
-        $call = CallLog::create([
+        $initialCall = CallLog::create([
             'voice_agent_id' => $agent->id,
-            'crm_client_id' => $aura->id,
+            'crm_client_id' => 23,
             'direction' => 'outbound',
             'workflow_type' => 'onboarding',
             'phone_number' => '6378265741',
-            'contact_name' => $aura->name,
+            'contact_name' => 'AURA - BY : JIVAN JYOTI',
             'status' => 'in_progress',
         ]);
 
+        // Caller asks the AI agent to call back in 3 hours!
         $this->withHeaders(['X-Bridge-Token' => $setting->bridge_token])
-            ->postJson("/api/bridge/calls/{$call->id}/event", [
+            ->postJson("/api/bridge/calls/{$initialCall->id}/event", [
                 'status' => 'completed',
                 'answered' => true,
-                'duration_seconds' => 47,
-                'outcome' => 'interested',
-                'summary' => 'Confirmed turf onboarding interest.',
+                'duration_seconds' => 28,
+                'outcome' => 'callback_requested',
+                'summary' => 'Owner is in a match right now and asked to call back in 3 hours.',
+                'extracted_data' => [
+                    'reschedule_at' => $rescheduledStr,
+                    'reschedule_reason' => 'Owner in match, requested callback in 3 hours',
+                ],
             ])->assertOk();
 
-        $aura->refresh();
-        $this->assertSame('Hot', $aura->conversion_band);
-        $this->assertSame(9, $aura->interest_rating);
-        $this->assertTrue($call->fresh()->crm_synced);
+        // Verify a new scheduled callback was armed and linked to CRM follow-up #55!
+        $scheduledCall = CallLog::where('status', 'scheduled')
+            ->where('crm_client_id', 23)
+            ->where('crm_followup_id', 55)
+            ->firstOrFail();
+
+        $this->assertSame('6378265741', $scheduledCall->phone_number);
+
+        // Before the rescheduled time arrives, heartbeat does NOT dial the call early
+        $hbEarly = $this->withHeaders(['X-Bridge-Token' => $setting->bridge_token])
+            ->postJson('/api/bridge/heartbeat', ['modem_connected' => true]);
+        $hbEarly->assertOk()->assertJsonPath('next_outbound_call', null);
+
+        // Travel forward to the exact rescheduled time -> heartbeat automatically dispatches the callback!
+        $this->travelTo($rescheduledIst->copy()->addSeconds(5));
+
+        $hbDue = $this->withHeaders(['X-Bridge-Token' => $setting->bridge_token])
+            ->postJson('/api/bridge/heartbeat', ['modem_connected' => true]);
+
+        $hbDue->assertOk()
+            ->assertJsonPath('next_outbound_call.id', $scheduledCall->id)
+            ->assertJsonPath('next_outbound_call.phone_number', '6378265741');
     }
 }

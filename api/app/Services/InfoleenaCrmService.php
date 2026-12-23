@@ -4,9 +4,11 @@ namespace App\Services;
 
 use App\Models\AiSetting;
 use App\Models\CallLog;
-use App\Models\Contact;
-use App\Models\CrmClient;
+use App\Models\VoiceAgent;
 use Carbon\Carbon;
+use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\Client\Response;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
@@ -46,9 +48,6 @@ class InfoleenaCrmService
             || (! empty(config('services.crm.login')) && ! empty(config('services.crm.password')));
     }
 
-    /**
-     * Authenticate against POST https://crm.infoleena.com/api/login and persist the Sanctum token.
-     */
     public function authenticate(string $login, string $password, ?string $customBaseUrl = null): string
     {
         $setting = AiSetting::current();
@@ -59,7 +58,7 @@ class InfoleenaCrmService
             ->post("{$baseUrl}/api/login", [
                 'login' => trim($login),
                 'password' => $password,
-                'device_name' => 'calling-agent-platform',
+                'device_name' => 'calling-agent-live-crm',
             ]);
 
         if (! $resp->successful() || empty($resp->json('token'))) {
@@ -75,7 +74,11 @@ class InfoleenaCrmService
             'crm_base_url' => $baseUrl,
             'crm_api_login' => trim($login),
             'crm_api_token' => $token,
+            'crm_last_synced_at' => now(),
+            'crm_followup_cursor_at' => $setting->crm_followup_cursor_at ?: now(),
         ]);
+
+        $this->flushShortCaches();
 
         return $token;
     }
@@ -101,209 +104,744 @@ class InfoleenaCrmService
         return null;
     }
 
-    /**
-     * Pull all clients from https://crm.infoleena.com/api/clients and sync them into crm_clients.
-     */
-    public function syncClients(bool $removeLocalUnsynced = false): array
+    protected function crmRequest(string $method, string $path, array $data = []): ?Response
     {
-        $token = $this->resolveToken();
-        if (! $token) {
-            throw new \RuntimeException('crm.infoleena.com API credentials are not connected yet. Enter your CRM login & password to connect.');
-        }
-
-        $baseUrl = $this->baseUrl();
-        $page = 1;
-        $lastPage = 1;
-        $created = 0;
-        $updated = 0;
-        $syncedExternalIds = [];
-
-        do {
-            $resp = Http::timeout(15)
-                ->acceptJson()
-                ->withToken($token)
-                ->get("{$baseUrl}/api/clients", [
-                    'per_page' => 100,
-                    'page' => $page,
-                ]);
-
-            if ($resp->status() === 401) {
-                $token = $this->resolveToken(forceRefresh: true);
-                if (! $token) {
-                    throw new \RuntimeException('crm.infoleena.com API token expired. Please reconnect your CRM account.');
-                }
-                $resp = Http::timeout(15)
-                    ->acceptJson()
-                    ->withToken($token)
-                    ->get("{$baseUrl}/api/clients", [
-                        'per_page' => 100,
-                        'page' => $page,
-                    ]);
+        try {
+            $token = $this->resolveToken();
+            if (! $token) {
+                return null;
             }
 
-            if (! $resp->successful()) {
-                throw new \RuntimeException("crm.infoleena.com returned HTTP {$resp->status()} while fetching clients.");
-            }
+            $url = $this->baseUrl().'/'.ltrim($path, '/');
+            $send = function (string $tok) use ($method, $url, $data): Response {
+                /** @var PendingRequest $req */
+                $req = Http::timeout(12)->acceptJson()->withToken($tok);
 
-            $paginator = $resp->json('clients') ?: [];
-            $rows = $paginator['data'] ?? [];
-            $lastPage = max(1, (int) ($paginator['last_page'] ?? 1));
-
-            foreach ($rows as $remote) {
-                $extId = (int) ($remote['id'] ?? 0);
-                $normPhone = $this->normalizePhone($remote['mobile'] ?? $remote['whatsapp_number'] ?? '');
-                if ($extId <= 0 || $normPhone === '') {
-                    continue;
-                }
-
-                $syncedExternalIds[] = $extId;
-
-                $crmStatusName = (string) (data_get($remote, 'status.name') ?: 'New');
-                $crmStatusSlug = strtolower((string) (data_get($remote, 'status.slug') ?: 'new'));
-                $crmSegment = strtolower((string) (data_get($remote, 'status.segment_type') ?: 'open'));
-                $crmSourceName = data_get($remote, 'source.name');
-                $categories = collect($remote['categories'] ?? [])
-                    ->pluck('name')
-                    ->filter()
-                    ->values()
-                    ->all();
-
-                $accountStatus = match (true) {
-                    $crmSegment === 'converted' || $crmStatusSlug === 'converted' => 'active',
-                    $crmSegment === 'dnc' || ! empty($remote['do_not_contact']) => 'paused',
-                    $crmSegment === 'lost' || $crmStatusSlug === 'lost' => 'churned',
-                    default => 'onboarding',
+                return match (strtoupper($method)) {
+                    'GET' => $req->get($url, $data),
+                    'POST' => $req->post($url, $data),
+                    'PUT' => $req->put($url, $data),
+                    'DELETE' => $req->delete($url, $data),
+                    default => $req->get($url, $data),
                 };
+            };
 
-                $matchedContact = Contact::query()->where('phone', 'like', "%{$normPhone}")->first();
-
-                $existing = CrmClient::query()->where('external_crm_id', $extId)->first()
-                    ?? CrmClient::query()->whereNull('external_crm_id')->where('phone', 'like', "%{$normPhone}")->first();
-
-                $payload = [
-                    'external_crm_id' => $extId,
-                    'contact_id' => $existing?->contact_id ?: $matchedContact?->id,
-                    'name' => trim((string) ($remote['name'] ?? 'CRM Client')),
-                    'phone' => $normPhone,
-                    'whatsapp_number' => $this->normalizePhone($remote['whatsapp_number'] ?? '') ?: $normPhone,
-                    'email' => ! empty($remote['email']) ? trim((string) $remote['email']) : ($existing?->email),
-                    'company_name' => ! empty($remote['company']) ? trim((string) $remote['company']) : ($existing?->company_name ?: trim((string) ($remote['name'] ?? ''))),
-                    'city' => ! empty($remote['city']) ? trim((string) $remote['city']) : ($existing?->city),
-                    'account_status' => $accountStatus,
-                    'crm_status' => $crmStatusName,
-                    'crm_source' => $crmSourceName ?: ($existing?->crm_source),
-                    'crm_categories' => ! empty($categories) ? $categories : ($existing?->crm_categories),
-                    'interest_rating' => (int) ($remote['interest_rating'] ?? 0),
-                    'conversion_score' => (int) ($remote['conversion_score'] ?? 0),
-                    'conversion_band' => (string) ($remote['conversion_band'] ?? 'Cold'),
-                    'notes' => ! empty($remote['notes']) ? (string) $remote['notes'] : ($existing?->notes),
-                    'onboarded_at' => ! empty($remote['converted_at'])
-                        ? Carbon::parse($remote['converted_at'])
-                        : (! empty($remote['created_at']) ? Carbon::parse($remote['created_at']) : ($existing?->onboarded_at ?: now())),
-                    'last_called_at' => ! empty($remote['last_contacted_at'])
-                        ? Carbon::parse($remote['last_contacted_at'])
-                        : $existing?->last_called_at,
-                    'next_follow_up_at' => ! empty($remote['next_follow_up_at'])
-                        ? Carbon::parse($remote['next_follow_up_at'])
-                        : null,
-                    'crm_synced_at' => now(),
-                ];
-
-                if ($existing) {
-                    $existing->update($payload);
-                    $updated++;
-                } else {
-                    $payload['plan_tier'] = '30-Day Free Trial';
-                    CrmClient::query()->create($payload);
-                    $created++;
+            $resp = $send($token);
+            if ($resp->status() === 401) {
+                $refreshed = $this->resolveToken(forceRefresh: true);
+                if ($refreshed) {
+                    $resp = $send($refreshed);
                 }
             }
 
-            $page++;
-        } while ($page <= $lastPage);
+            return $resp;
+        } catch (\Throwable $e) {
+            Log::warning("InfoleenaCrmService [{$method} {$path}] failed: ".$e->getMessage());
 
-        if ($removeLocalUnsynced && ! empty($syncedExternalIds)) {
-            CrmClient::query()->whereNull('external_crm_id')->delete();
+            return null;
+        }
+    }
+
+    public function flushShortCaches(): void
+    {
+        Cache::forget('crm_infoleena_total_clients_count');
+        Cache::forget('crm_infoleena_masters');
+    }
+
+    /**
+     * Fast cached count of live clients on crm.infoleena.com for Command Center KPI display.
+     */
+    public function totalClientsCount(): int
+    {
+        if (! $this->isConfigured()) {
+            return 0;
         }
 
-        AiSetting::current()->update(['crm_last_synced_at' => now()]);
+        return (int) Cache::remember('crm_infoleena_total_clients_count', 60, function () {
+            $resp = $this->crmRequest('GET', '/api/clients', ['per_page' => 5]);
+            if ($resp && $resp->successful()) {
+                return (int) data_get($resp->json(), 'clients.total', 0);
+            }
+
+            return 0;
+        });
+    }
+
+    /**
+     * Fetch live CRM Masters (Statuses, Sources, Categories) directly from crm.infoleena.com.
+     */
+    public function getMasters(): array
+    {
+        if (! $this->isConfigured()) {
+            return ['statuses' => [], 'sources' => [], 'categories' => []];
+        }
+
+        return Cache::remember('crm_infoleena_masters', 180, function () {
+            $statuses = $this->crmRequest('GET', '/api/statuses')?->json('statuses') ?? [];
+            $sources = $this->crmRequest('GET', '/api/sources')?->json('sources') ?? [];
+            $categories = $this->crmRequest('GET', '/api/categories')?->json('categories') ?? [];
+
+            return [
+                'statuses' => is_array($statuses) ? $statuses : [],
+                'sources' => is_array($sources) ? $sources : [],
+                'categories' => is_array($categories) ? $categories : [],
+            ];
+        });
+    }
+
+    /**
+     * Live fetch of CRM clients directly from https://crm.infoleena.com/api/clients (zero local DB duplication).
+     */
+    public function fetchClients(array $filters = []): array
+    {
+        $query = array_filter([
+            'per_page' => $filters['per_page'] ?? 100,
+            'page' => $filters['page'] ?? 1,
+            'search' => trim((string) ($filters['search'] ?? '')) ?: null,
+            'conversion_band' => trim((string) ($filters['conversion_band'] ?? '')) ?: null,
+            'status_id' => ! empty($filters['status_id']) ? (int) $filters['status_id'] : null,
+            'source_id' => ! empty($filters['source_id']) ? (int) $filters['source_id'] : null,
+            'sort_by' => $filters['sort_by'] ?? 'latest',
+        ], fn ($v) => $v !== null && $v !== '');
+
+        $resp = $this->crmRequest('GET', '/api/clients', $query);
+        if (! $resp || ! $resp->successful()) {
+            return ['total' => 0, 'items' => [], 'error' => $resp ? "HTTP {$resp->status()}" : 'Unable to reach crm.infoleena.com'];
+        }
+
+        $paginator = $resp->json('clients') ?: [];
+        $items = collect($paginator['data'] ?? [])->map(fn (array $c) => $this->normalizeRemoteClient($c))->values()->all();
+        $total = (int) ($paginator['total'] ?? count($items));
+
+        Cache::put('crm_infoleena_total_clients_count', $total, 60);
 
         return [
-            'total_remote' => count($syncedExternalIds),
-            'created' => $created,
-            'updated' => $updated,
-            'total_local' => CrmClient::count(),
+            'total' => $total,
+            'items' => $items,
+            'error' => null,
+        ];
+    }
+
+    public function getClient(int $crmClientId): ?array
+    {
+        $resp = $this->crmRequest('GET', "/api/clients/{$crmClientId}");
+        if ($resp && $resp->successful() && is_array($c = $resp->json('client'))) {
+            return $this->normalizeRemoteClient($c);
+        }
+
+        return null;
+    }
+
+    public function findClientByPhone(string $rawPhone): ?array
+    {
+        $norm = $this->normalizePhone($rawPhone);
+        if (strlen($norm) !== 10) {
+            return null;
+        }
+
+        $resp = $this->crmRequest('POST', '/api/clients/check-duplicate', ['mobile' => $norm]);
+        if ($resp && $resp->successful() && $resp->json('duplicate') && is_array($c = $resp->json('client'))) {
+            return $c;
+        }
+
+        return null;
+    }
+
+    /**
+     * Create or update a client directly on crm.infoleena.com (used by +Add Client, Contact->Client, Lead->Client).
+     */
+    public function upsertClientInCrm(array $payload, ?int $editingCrmId = null): ?int
+    {
+        $normPhone = $this->normalizePhone($payload['mobile'] ?? $payload['phone'] ?? '');
+        if (strlen($normPhone) !== 10) {
+            return null;
+        }
+
+        if ($editingCrmId) {
+            $resp = $this->crmRequest('PUT', "/api/clients/{$editingCrmId}", array_filter([
+                'name' => $payload['name'] ?? null,
+                'company' => $payload['company'] ?? null,
+                'mobile' => $normPhone,
+                'whatsapp_number' => $normPhone,
+                'email' => $payload['email'] ?? null,
+                'city' => $payload['city'] ?? null,
+                'status_id' => ! empty($payload['status_id']) ? (int) $payload['status_id'] : null,
+                'source_id' => ! empty($payload['source_id']) ? (int) $payload['source_id'] : null,
+                'notes' => $payload['notes'] ?? null,
+            ], fn ($v) => $v !== null));
+
+            $this->flushShortCaches();
+
+            return ($resp && $resp->successful()) ? $editingCrmId : null;
+        }
+
+        // Check if client already exists on crm.infoleena.com by mobile
+        $existing = $this->findClientByPhone($normPhone);
+        if ($existing && ! empty($existing['id'])) {
+            return (int) $existing['id'];
+        }
+
+        // Otherwise ingest cleanly via lead-intake webhook or POST /api/clients
+        $setting = AiSetting::current();
+        $webhookKey = trim((string) ($setting->turf_webhook_key ?: 'lits_crm_intake_2026'));
+        try {
+            $intake = Http::timeout(8)
+                ->acceptJson()
+                ->withHeaders(['X-CRM-Webhook-Key' => $webhookKey])
+                ->post($this->baseUrl().'/api/webhooks/lead-intake', [
+                    'name' => $payload['name'] ?? 'Turf Partner',
+                    'company' => $payload['company'] ?? null,
+                    'mobile' => $normPhone,
+                    'email' => $payload['email'] ?? null,
+                    'city' => $payload['city'] ?? null,
+                    'source' => $payload['source'] ?? 'CallingAgent Voice AI',
+                    'category' => $payload['category'] ?? 'Turf Booking',
+                    'notes' => $payload['notes'] ?? null,
+                ]);
+
+            if ($intake->successful() && ($cid = (int) $intake->json('client_id')) > 0) {
+                $this->flushShortCaches();
+
+                return $cid;
+            }
+        } catch (\Throwable) {
+        }
+
+        $resp = $this->crmRequest('POST', '/api/clients', array_filter([
+            'name' => $payload['name'] ?? 'Turf Partner',
+            'company' => $payload['company'] ?? null,
+            'mobile' => $normPhone,
+            'whatsapp_number' => $normPhone,
+            'email' => $payload['email'] ?? null,
+            'city' => $payload['city'] ?? null,
+            'status_id' => ! empty($payload['status_id']) ? (int) $payload['status_id'] : null,
+            'source_id' => ! empty($payload['source_id']) ? (int) $payload['source_id'] : null,
+            'notes' => $payload['notes'] ?? null,
+        ], fn ($v) => $v !== null));
+
+        $this->flushShortCaches();
+
+        return ($resp && $resp->successful()) ? (int) data_get($resp->json(), 'client.id') : null;
+    }
+
+    public function deleteClientInCrm(int $crmClientId): bool
+    {
+        $resp = $this->crmRequest('DELETE', "/api/clients/{$crmClientId}");
+        $this->flushShortCaches();
+
+        return (bool) ($resp && $resp->successful());
+    }
+
+    /**
+     * Fetch a client's live interaction history (calls, WhatsApp, SMS, meetings) from crm.infoleena.com.
+     */
+    public function getClientCommunications(int $crmClientId): array
+    {
+        $resp = $this->crmRequest('GET', "/api/clients/{$crmClientId}/communications", ['per_page' => 30]);
+        if ($resp && $resp->successful()) {
+            return data_get($resp->json(), 'communications.data', []) ?: [];
+        }
+
+        return [];
+    }
+
+    /**
+     * Log an interaction (call, WhatsApp, SMS, meeting, visit) directly onto crm.infoleena.com,
+     * optionally chaining a next_follow_up_at timestamp.
+     */
+    public function logInteraction(int $crmClientId, array $payload): ?array
+    {
+        $resp = $this->crmRequest('POST', "/api/clients/{$crmClientId}/communications", $payload);
+        if ($resp && $resp->successful()) {
+            return $resp->json();
+        }
+
+        return null;
+    }
+
+    /**
+     * Fetch pending or due follow-ups directly from crm.infoleena.com.
+     */
+    public function fetchFollowUps(string $scope = 'pending', ?string $channel = 'call', int $perPage = 50): array
+    {
+        $resp = $this->crmRequest('GET', '/api/follow-ups', array_filter([
+            'scope' => $scope,
+            'channel' => $channel,
+            'per_page' => $perPage,
+        ]));
+
+        if ($resp && $resp->successful()) {
+            return data_get($resp->json(), 'follow_ups.data', []) ?: [];
+        }
+
+        return [];
+    }
+
+    public function getClientFollowUps(int $crmClientId): array
+    {
+        $resp = $this->crmRequest('GET', "/api/clients/{$crmClientId}/follow-ups");
+        if ($resp && $resp->successful()) {
+            return $resp->json('follow_ups') ?: [];
+        }
+
+        return [];
+    }
+
+    /**
+     * Create a new call follow-up on crm.infoleena.com AND arm CallingAgent to auto-dial at due_at!
+     */
+    public function scheduleCallFollowUp(
+        int $crmClientId,
+        string $clientName,
+        string $rawPhone,
+        Carbon $dueAt,
+        string $purpose,
+        ?int $voiceAgentId = null,
+        ?string $remarks = null,
+        ?int $initiatedBy = null,
+        ?string $language = null
+    ): array {
+        $normPhone = $this->normalizePhone($rawPhone);
+        $crmFollowUpId = null;
+
+        $resp = $this->crmRequest('POST', "/api/clients/{$crmClientId}/follow-ups", [
+            'due_at' => $dueAt->timezone('Asia/Kolkata')->toIso8601String(),
+            'channel' => 'call',
+            'purpose' => $purpose,
+            'remarks' => $remarks,
+        ]);
+
+        if ($resp && $resp->successful()) {
+            $crmFollowUpId = (int) data_get($resp->json(), 'follow_up.id');
+        }
+
+        $call = $this->armScheduledCallLog(
+            crmClientId: $crmClientId,
+            crmFollowUpId: $crmFollowUpId ?: null,
+            clientName: $clientName,
+            phone: $normPhone ?: $rawPhone,
+            dueAt: $dueAt,
+            purpose: $purpose,
+            remarks: $remarks,
+            voiceAgentId: $voiceAgentId,
+            initiatedBy: $initiatedBy,
+            language: $language
+        );
+
+        return [
+            'crm_followup_id' => $crmFollowUpId,
+            'scheduled_call' => $call,
         ];
     }
 
     /**
-     * Log a completed AI Voice Call directly into POST https://crm.infoleena.com/api/clients/{id}/communications
-     * so crm.infoleena.com timeline, interest rating, and conversion score update automatically.
+     * Reschedule an existing CRM follow-up on crm.infoleena.com AND update/arm the auto-dial CallLog for the new time!
      */
-    public function logCallCommunication(CallLog $call): bool
+    public function rescheduleCallFollowUp(
+        int $followUpId,
+        Carbon $newDueAt,
+        ?string $remarks = null,
+        ?int $crmClientId = null,
+        ?string $clientName = null,
+        ?string $rawPhone = null,
+        ?string $purpose = null,
+        ?int $voiceAgentId = null,
+        ?int $initiatedBy = null
+    ): array {
+        $newFollowUpId = $followUpId;
+
+        $resp = $this->crmRequest('POST', "/api/follow-ups/{$followUpId}/reschedule", array_filter([
+            'due_at' => $newDueAt->timezone('Asia/Kolkata')->toIso8601String(),
+            'remarks' => $remarks,
+        ], fn ($v) => $v !== null));
+
+        if ($resp && $resp->successful()) {
+            $fu = $resp->json('follow_up') ?: [];
+            $newFollowUpId = (int) ($fu['id'] ?? $followUpId);
+            $crmClientId = $crmClientId ?: (int) ($fu['client_id'] ?? 0);
+            $purpose = $purpose ?: (string) ($fu['purpose'] ?? 'Rescheduled CRM Call');
+        }
+
+        // Cancel or retarget any existing un-dialed CallLog tied to the old followUpId
+        $existingScheduled = CallLog::query()
+            ->where('crm_followup_id', $followUpId)
+            ->whereIn('status', ['scheduled', 'queued'])
+            ->first();
+
+        if ($existingScheduled) {
+            $existingScheduled->update([
+                'crm_followup_id' => $newFollowUpId,
+                'status' => $newDueAt->lte(now()) ? 'queued' : 'scheduled',
+                'scheduled_for' => $newDueAt,
+                'context_notes' => trim("RESCHEDULED CRM CALL: {$purpose}".($remarks ? " | Notes: {$remarks}" : '')),
+            ]);
+
+            return [
+                'crm_followup_id' => $newFollowUpId,
+                'scheduled_call' => $existingScheduled,
+            ];
+        }
+
+        // Resolve client details from CRM if not passed in
+        if ($crmClientId && (! $rawPhone || ! $clientName)) {
+            $remoteClient = $this->getClient($crmClientId);
+            $clientName = $clientName ?: ($remoteClient['name'] ?? 'CRM Client');
+            $rawPhone = $rawPhone ?: ($remoteClient['phone'] ?? '');
+        }
+
+        $call = null;
+        if ($rawPhone) {
+            $call = $this->armScheduledCallLog(
+                crmClientId: $crmClientId,
+                crmFollowUpId: $newFollowUpId,
+                clientName: $clientName ?: 'CRM Client',
+                phone: $this->normalizePhone($rawPhone) ?: $rawPhone,
+                dueAt: $newDueAt,
+                purpose: $purpose ?: 'Rescheduled CRM Call',
+                remarks: $remarks,
+                voiceAgentId: $voiceAgentId,
+                initiatedBy: $initiatedBy
+            );
+        }
+
+        return [
+            'crm_followup_id' => $newFollowUpId,
+            'scheduled_call' => $call,
+        ];
+    }
+
+    public function completeFollowUp(int $followUpId, array $payload = []): bool
     {
-        $normPhone = $this->normalizePhone($call->phone_number);
-        $client = $call->crmClient
-            ?? ($normPhone !== '' ? CrmClient::query()->where('phone', 'like', "%{$normPhone}")->first() : null);
+        $resp = $this->crmRequest('POST', "/api/follow-ups/{$followUpId}/complete", $payload);
 
-        if (! $client || ! $client->external_crm_id) {
-            return false;
+        return (bool) ($resp && $resp->successful());
+    }
+
+    /**
+     * Called inside BridgeController::heartbeat() so due scheduled calls AND newly rescheduled
+     * follow-ups created inside crm.infoleena.com automatically trigger the 4G VoLTE AI dialer on time!
+     */
+    public function dispatchDueScheduledCalls(): void
+    {
+        // 1. Promote any local scheduled CallLog whose scheduled_for timestamp has arrived
+        CallLog::query()
+            ->where('direction', 'outbound')
+            ->where('status', 'scheduled')
+            ->where('should_hangup', false)
+            ->whereNotNull('scheduled_for')
+            ->where('scheduled_for', '<=', now())
+            ->update(['status' => 'queued']);
+
+        // 2. Poll crm.infoleena.com at most once every 25s for due call follow-ups created/rescheduled since cursor
+        $setting = AiSetting::current();
+        if (! $setting->crm_auto_dial_followups || ! $this->isConfigured()) {
+            return;
         }
 
-        $token = $this->resolveToken();
-        if (! $token) {
-            return false;
+        if (! Cache::add('crm_due_followups_poll_lock', 1, 25)) {
+            return;
         }
 
+        if (! $setting->crm_followup_cursor_at) {
+            $setting->update(['crm_followup_cursor_at' => now()]);
+
+            return;
+        }
+
+        $cursor = $setting->crm_followup_cursor_at;
+        $resp = $this->crmRequest('GET', '/api/follow-ups/today');
+        if (! $resp || ! $resp->successful()) {
+            return;
+        }
+
+        $candidates = array_merge(
+            $resp->json('today') ?: [],
+            $resp->json('overdue') ?: []
+        );
+
+        foreach ($candidates as $fu) {
+            if (($fu['channel'] ?? '') !== 'call' || ($fu['status'] ?? '') !== 'pending') {
+                continue;
+            }
+
+            $fuId = (int) ($fu['id'] ?? 0);
+            if ($fuId <= 0 || empty($fu['due_at'])) {
+                continue;
+            }
+
+            $dueAt = Carbon::parse($fu['due_at']);
+            $createdAt = ! empty($fu['created_at']) ? Carbon::parse($fu['created_at']) : $dueAt;
+
+            // Only auto-dial follow-ups created or rescheduled AFTER cursor whose due_at has arrived!
+            if ($createdAt->lt($cursor) || $dueAt->gt(now())) {
+                continue;
+            }
+
+            if (CallLog::query()->where('crm_followup_id', $fuId)->exists()) {
+                continue;
+            }
+
+            $clientData = $fu['client'] ?? [];
+            $phone = $this->normalizePhone($clientData['mobile'] ?? $clientData['whatsapp_number'] ?? '');
+            if (strlen($phone) !== 10) {
+                continue;
+            }
+
+            $this->armScheduledCallLog(
+                crmClientId: (int) ($fu['client_id'] ?? ($clientData['id'] ?? 0)) ?: null,
+                crmFollowUpId: $fuId,
+                clientName: (string) ($clientData['name'] ?? 'CRM Client'),
+                phone: $phone,
+                dueAt: now(),
+                purpose: (string) ($fu['purpose'] ?? 'Scheduled CRM Follow-up Call'),
+                remarks: $fu['remarks'] ?? null
+            );
+        }
+    }
+
+    /**
+     * Handle post-call CRM interaction logging, follow-up completion, AND autonomous AI call rescheduling!
+     */
+    public function syncCompletedCallAndMaybeReschedule(CallLog $call): ?CallLog
+    {
         $extracted = is_array($call->extracted_data) ? $call->extracted_data : [];
-        $summaryLines = array_filter([
-            '[AI 4G Voice Call — '.strtoupper($call->workflow_type ?: 'general').']',
-            $call->summary ? 'Summary: '.$call->summary : null,
-            $call->language ? 'Language: '.$call->language : null,
-            ! empty($extracted) ? 'Captured Details: '.json_encode($extracted, JSON_UNESCAPED_UNICODE) : null,
-        ]);
+        $crmClientId = $call->crm_client_id;
 
-        $rating = match ($call->outcome) {
-            'interested' => 8,
-            'callback_requested' => 6,
-            'completed' => 5,
-            'not_interested' => 2,
-            default => 4,
-        };
+        if (! $crmClientId && $this->isConfigured()) {
+            $matched = $this->findClientByPhone($call->phone_number);
+            if ($matched && ! empty($matched['id'])) {
+                $crmClientId = (int) $matched['id'];
+                $call->update(['crm_client_id' => $crmClientId]);
+            }
+        }
 
-        try {
-            $resp = Http::timeout(8)
-                ->acceptJson()
-                ->withToken($token)
-                ->post($this->baseUrl()."/api/clients/{$client->external_crm_id}/communications", [
-                    'channel' => 'call',
-                    'direction' => $call->direction === 'inbound' ? 'inbound' : 'outbound',
-                    'summary' => implode("\n", $summaryLines) ?: 'Completed AI voice call.',
+        // Check if caller asked the AI to reschedule / call back later!
+        $rawReschedule = trim((string) ($extracted['reschedule_at'] ?? $extracted['callback_time'] ?? ''));
+        $wantsCallback = $call->outcome === 'callback_requested' || $rawReschedule !== '';
+
+        if ($wantsCallback && $call->answered_at) {
+            $dueAt = $this->parseRescheduleTimeIst($rawReschedule);
+            $reason = trim((string) ($extracted['reschedule_reason'] ?? ''))
+                ?: ($rawReschedule !== '' ? "Caller requested callback ({$rawReschedule})" : 'Caller requested callback');
+
+            $summaryLines = array_filter([
+                "[AI Call Rescheduled → {$dueAt->timezone('Asia/Kolkata')->format('d M Y, h:i A')} IST]",
+                "Reason: {$reason}",
+                $call->summary ? "Summary: {$call->summary}" : null,
+                $call->language ? "Language: {$call->language}" : null,
+            ]);
+
+            $newFollowUpId = null;
+
+            if ($crmClientId && $this->isConfigured()) {
+                if ($call->crm_followup_id) {
+                    $resched = $this->crmRequest('POST', "/api/follow-ups/{$call->crm_followup_id}/reschedule", [
+                        'due_at' => $dueAt->timezone('Asia/Kolkata')->toIso8601String(),
+                        'remarks' => implode("\n", $summaryLines),
+                    ]);
+                    $newFollowUpId = (int) data_get($resched?->json(), 'follow_up.id');
+
+                    $this->logInteraction($crmClientId, [
+                        'channel' => 'call',
+                        'direction' => $call->direction === 'inbound' ? 'inbound' : 'outbound',
+                        'summary' => implode("\n", $summaryLines),
+                        'outcome' => 'callback_requested',
+                        'response_rating' => 6,
+                        'duration_seconds' => (int) $call->duration_seconds,
+                    ]);
+                } else {
+                    $commRes = $this->logInteraction($crmClientId, [
+                        'channel' => 'call',
+                        'direction' => $call->direction === 'inbound' ? 'inbound' : 'outbound',
+                        'summary' => implode("\n", $summaryLines),
+                        'outcome' => 'callback_requested',
+                        'response_rating' => 6,
+                        'duration_seconds' => (int) $call->duration_seconds,
+                        'next_follow_up_at' => $dueAt->timezone('Asia/Kolkata')->toIso8601String(),
+                        'follow_up_channel' => 'call',
+                        'follow_up_purpose' => $reason,
+                    ]);
+                    $newFollowUpId = (int) data_get($commRes, 'follow_up.id');
+                }
+
+                $call->update(['crm_synced' => true]);
+            }
+
+            // Arm the automatic callback at the exact rescheduled IST timestamp!
+            return $this->armScheduledCallLog(
+                crmClientId: $crmClientId,
+                crmFollowUpId: $newFollowUpId ?: null,
+                clientName: $call->contact_name ?: 'Client',
+                phone: $this->normalizePhone($call->phone_number) ?: $call->phone_number,
+                dueAt: $dueAt,
+                purpose: $reason,
+                remarks: "Previous call #{$call->id} summary: {$call->summary}",
+                voiceAgentId: $call->voice_agent_id,
+                initiatedBy: $call->initiated_by,
+                language: $call->language,
+                leadId: $call->lead_id,
+                contactId: $call->contact_id
+            );
+        }
+
+        // Standard completed or unanswered call logging back to crm.infoleena.com
+        if (! $crmClientId || ! $this->isConfigured()) {
+            return null;
+        }
+
+        if ($call->status === 'no_answer') {
+            $this->logInteraction($crmClientId, [
+                'channel' => 'call',
+                'direction' => 'outbound',
+                'summary' => '[AI 4G Voice Call] Unanswered / busy.',
+                'outcome' => 'no_answer',
+                'response_rating' => 0,
+                'duration_seconds' => 0,
+            ]);
+            $call->update(['crm_synced' => true]);
+
+            return null;
+        }
+
+        if ($call->status === 'completed' && $call->answered_at) {
+            $summaryLines = array_filter([
+                '[AI 4G Voice Call — '.strtoupper($call->workflow_type ?: 'general').']',
+                $call->summary ? 'Summary: '.$call->summary : null,
+                $call->language ? 'Language: '.$call->language : null,
+                ! empty($extracted) ? 'Captured Details: '.json_encode($extracted, JSON_UNESCAPED_UNICODE) : null,
+            ]);
+            $summaryText = implode("\n", $summaryLines) ?: 'Completed AI voice call.';
+
+            $rating = match ($call->outcome) {
+                'interested' => 8,
+                'callback_requested' => 6,
+                'completed' => 5,
+                'not_interested' => 2,
+                default => 4,
+            };
+
+            if ($call->crm_followup_id) {
+                $ok = $this->completeFollowUp($call->crm_followup_id, [
+                    'log_communication' => true,
+                    'remarks' => $summaryText,
                     'outcome' => $call->outcome ?: 'completed',
                     'response_rating' => $rating,
                     'duration_seconds' => (int) $call->duration_seconds,
                 ]);
+                if ($ok) {
+                    $call->update(['crm_synced' => true]);
 
-            if ($resp->successful()) {
-                $scores = $resp->json('client_scores') ?: [];
-                $client->update([
-                    'interest_rating' => (int) ($scores['interest_rating'] ?? $client->interest_rating),
-                    'conversion_score' => (int) ($scores['conversion_score'] ?? $client->conversion_score),
-                    'conversion_band' => (string) ($scores['conversion_band'] ?? $client->conversion_band),
-                    'last_called_at' => now(),
-                    'crm_synced_at' => now(),
-                ]);
-                $call->update([
-                    'crm_client_id' => $client->id,
-                    'crm_synced' => true,
-                ]);
-
-                return true;
+                    return null;
+                }
             }
-        } catch (\Throwable $e) {
-            Log::warning('crm.infoleena.com communication log failed: '.$e->getMessage());
+
+            $res = $this->logInteraction($crmClientId, [
+                'channel' => 'call',
+                'direction' => $call->direction === 'inbound' ? 'inbound' : 'outbound',
+                'summary' => $summaryText,
+                'outcome' => $call->outcome ?: 'completed',
+                'response_rating' => $rating,
+                'duration_seconds' => (int) $call->duration_seconds,
+            ]);
+
+            if ($res) {
+                $call->update(['crm_synced' => true]);
+            }
         }
 
-        return false;
+        return null;
+    }
+
+    public function parseRescheduleTimeIst(string $raw): Carbon
+    {
+        $nowIst = now('Asia/Kolkata');
+        $clean = trim($raw);
+
+        if ($clean !== '') {
+            try {
+                $parsed = Carbon::parse($clean, 'Asia/Kolkata');
+                if ($parsed->gt($nowIst->copy()->addMinutes(1))) {
+                    return $parsed;
+                }
+            } catch (\Throwable) {
+            }
+        }
+
+        // Default sensible fallback: +2 hours if before 7 PM IST, otherwise tomorrow 11:00 AM IST
+        if ($nowIst->hour < 19) {
+            return $nowIst->copy()->addHours(2);
+        }
+
+        return $nowIst->copy()->addDay()->setTime(11, 0, 0);
+    }
+
+    protected function armScheduledCallLog(
+        ?int $crmClientId,
+        ?int $crmFollowUpId,
+        string $clientName,
+        string $phone,
+        Carbon $dueAt,
+        string $purpose,
+        ?string $remarks = null,
+        ?int $voiceAgentId = null,
+        ?int $initiatedBy = null,
+        ?string $language = null,
+        ?int $leadId = null,
+        ?int $contactId = null
+    ): CallLog {
+        $agent = $voiceAgentId
+            ? VoiceAgent::find($voiceAgentId)
+            : (VoiceAgent::query()->where('workflow_type', 'onboarding')->where('is_active', true)->first()
+                ?? VoiceAgent::query()->where('is_default', true)->first()
+                ?? VoiceAgent::query()->where('is_active', true)->first());
+
+        $isDueNow = $dueAt->lte(now());
+
+        return CallLog::query()->create([
+            'voice_agent_id' => $agent?->id,
+            'contact_id' => $contactId,
+            'lead_id' => $leadId,
+            'crm_client_id' => $crmClientId,
+            'crm_followup_id' => $crmFollowUpId,
+            'initiated_by' => $initiatedBy,
+            'direction' => 'outbound',
+            'workflow_type' => $agent?->workflow_type ?? 'onboarding',
+            'phone_number' => $phone,
+            'contact_name' => $clientName,
+            'language' => $language ?: $agent?->language,
+            'context_notes' => trim("SCHEDULED CRM FOLLOW-UP: {$purpose}".($remarks ? " | {$remarks}" : '')),
+            'status' => $isDueNow ? 'queued' : 'scheduled',
+            'scheduled_for' => $dueAt,
+            'outcome' => 'ongoing',
+        ]);
+    }
+
+    protected function normalizeRemoteClient(array $remote): array
+    {
+        $normPhone = $this->normalizePhone($remote['mobile'] ?? $remote['whatsapp_number'] ?? '');
+
+        return [
+            'id' => (int) ($remote['id'] ?? 0),
+            'name' => (string) ($remote['name'] ?? 'CRM Client'),
+            'company' => $remote['company'] ?? null,
+            'phone' => $normPhone ?: (string) ($remote['mobile'] ?? ''),
+            'raw_mobile' => (string) ($remote['mobile'] ?? ''),
+            'whatsapp_number' => $this->normalizePhone($remote['whatsapp_number'] ?? '') ?: $normPhone,
+            'email' => $remote['email'] ?? null,
+            'city' => $remote['city'] ?? null,
+            'status_id' => data_get($remote, 'status.id') ?: ($remote['status_id'] ?? null),
+            'status_name' => (string) (data_get($remote, 'status.name') ?: 'New'),
+            'status_color' => (string) (data_get($remote, 'status.color') ?: '#6366f1'),
+            'source_id' => data_get($remote, 'source.id') ?: ($remote['source_id'] ?? null),
+            'source_name' => (string) (data_get($remote, 'source.name') ?: 'Direct CRM'),
+            'categories' => collect($remote['categories'] ?? [])->pluck('name')->filter()->values()->all(),
+            'interest_rating' => (int) ($remote['interest_rating'] ?? 0),
+            'conversion_score' => (int) ($remote['conversion_score'] ?? 0),
+            'conversion_band' => (string) ($remote['conversion_band'] ?? 'Cold'),
+            'notes' => (string) ($remote['notes'] ?? ''),
+            'last_contacted_at' => $remote['last_contacted_at'] ?? null,
+            'next_follow_up_at' => $remote['next_follow_up_at'] ?? null,
+            'created_at' => $remote['created_at'] ?? null,
+        ];
     }
 }

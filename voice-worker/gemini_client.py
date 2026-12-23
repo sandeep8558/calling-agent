@@ -1,4 +1,5 @@
 import base64
+from datetime import datetime, timedelta, timezone
 import json
 import time
 import urllib.request
@@ -111,33 +112,54 @@ class GeminiVoiceBrain:
             else ""
         )
 
+        ist_now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+        ist_str = ist_now.strftime("%Y-%m-%d %H:%M:%S (%A)")
+
+        reschedule_fields = (
+            '"reschedule_at" (strict "YYYY-MM-DD HH:MM:SS" 24-hour IST timestamp ONLY if caller asks to reschedule/call back later, else ""), '
+            '"reschedule_reason" (short reason/purpose if caller asked to reschedule, else "")'
+        )
+
         if workflow_type == "onboarding":
             extract_spec = (
                 '- "extracted_data": JSON object extracting any mentioned fields among '
                 '{"owner_name", "turf_name", "city", "sports", "surface_type", "operating_hours", '
-                '"weekday_price", "weekend_price", "send_whatsapp_invite" (boolean — true when ready for WhatsApp bot)}.'
+                '"weekday_price", "weekend_price", "send_whatsapp_invite" (boolean — true when ready for WhatsApp bot), '
+                + reschedule_fields + " }."
             )
         elif workflow_type == "marketing":
             extract_spec = (
                 '- "extracted_data": JSON object extracting any mentioned fields among '
                 '{"owner_name", "turf_name", "city", "court_count", "current_booking_method", '
-                '"callback_time", "send_whatsapp_invite" (boolean — true if owner wants WhatsApp trial link)}.'
+                '"callback_time", "send_whatsapp_invite" (boolean — true if owner wants WhatsApp trial link), '
+                + reschedule_fields + " }."
             )
         elif workflow_type == "resolution":
             extract_spec = (
                 '- "extracted_data": JSON object extracting {"caller_type" ("player" or "turf_owner"), '
                 '"issue_category" ("booking", "payment_refund", "cancellation", "payout_wallet", "slot_lock", "onboarding_help", "other"), '
-                '"booking_reference", "resolution_provided", "needs_escalation" (boolean), "send_whatsapp_invite" (boolean)}.'
+                '"booking_reference", "resolution_provided", "needs_escalation" (boolean), "send_whatsapp_invite" (boolean), '
+                + reschedule_fields + " }."
             )
         else:
-            extract_spec = '- "extracted_data": JSON object with any structured details mentioned by the caller.'
+            extract_spec = (
+                '- "extracted_data": JSON object extracting {' + reschedule_fields + '} plus any other structured details mentioned by the caller.'
+            )
 
-        instruction = f"""You are a real-time AI Phone Calling Agent in India on a live voice call for turf.infoleena.com (Workflow: {workflow_type}).
+        instruction = f"""You are a real-time AI Phone Calling Agent in India on a live voice call for turf.infoleena.com & crm.infoleena.com (Workflow: {workflow_type}).
+Current Date & Time (IST, Asia/Kolkata): {ist_str}
+
 Agent System Instructions:
 {system_prompt}
 
 Language Directive ({language}):
 {lang_directive}{contact_ctx}
+
+CALL RESCHEDULING RULE:
+If the caller says they are busy, driving, in a meeting, or asks you to call back later / after X minutes/hours / tomorrow / at a specific time (in ANY Indian language):
+1. Politely confirm the rescheduled callback time aloud in their language.
+2. Set "outcome": "callback_requested" and "end_call": true.
+3. Compute the exact callback timestamp relative to Current Date & Time (IST) and return it in extracted_data.reschedule_at as "YYYY-MM-DD HH:MM:SS" (24-hour IST) along with extracted_data.reschedule_reason.
 
 Conversation So Far:
 {transcript_so_far}
