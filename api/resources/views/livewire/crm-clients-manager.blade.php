@@ -71,140 +71,230 @@
             </div>
         @endif
 
-        <!-- Live KPI Cards -->
-        <div class="grid grid-cols-2 xl:grid-cols-4 gap-4">
+        <!-- Live KPI Cards (CRM Clients + Today / Overdue / Upcoming / Completed Follow-Ups) -->
+        <div class="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-4">
             <div class="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm">
                 <div class="text-xs font-semibold uppercase tracking-wider text-slate-500">Live CRM Clients</div>
                 <div class="mt-2 text-3xl font-extrabold text-slate-900 dark:text-white">{{ $kpis['total'] }}</div>
                 <div class="mt-1 text-xs text-emerald-600 dark:text-emerald-400 font-medium">Direct from crm.infoleena.com</div>
             </div>
 
-            <div class="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm">
-                <div class="text-xs font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400">Warm & Hot Clients</div>
-                <div class="mt-2 text-3xl font-extrabold text-amber-600 dark:text-amber-400">{{ $kpis['warm_or_hot'] }}</div>
-                <div class="mt-1 text-xs text-slate-500">Score ≥ 4/9 in current view</div>
-            </div>
+            <button wire:click="setFollowUpScope('today')" type="button" class="text-left p-5 rounded-3xl bg-white dark:bg-slate-900 border transition shadow-sm {{ $followUpScope === 'today' ? 'border-2 border-indigo-500 ring-2 ring-indigo-500/15' : 'border-slate-200/80 dark:border-slate-800 hover:border-indigo-400' }}">
+                <div class="text-xs font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">Today</div>
+                <div class="mt-2 text-3xl font-extrabold text-indigo-600 dark:text-indigo-400">{{ $kpis['today_followups'] }}</div>
+                <div class="mt-1 text-xs text-slate-500">Due today in CRM</div>
+            </button>
 
-            <div class="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm">
-                <div class="text-xs font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">Armed Auto-Callbacks</div>
-                <div class="mt-2 text-3xl font-extrabold text-indigo-600 dark:text-indigo-400">{{ $kpis['armed_callbacks'] }}</div>
-                <div class="mt-1 text-xs text-slate-500">Will auto-dial at scheduled IST</div>
-            </div>
+            <button wire:click="setFollowUpScope('overdue')" type="button" class="text-left p-5 rounded-3xl bg-white dark:bg-slate-900 border transition shadow-sm {{ $followUpScope === 'overdue' ? 'border-2 border-rose-500 ring-2 ring-rose-500/15' : 'border-slate-200/80 dark:border-slate-800 hover:border-rose-400' }}">
+                <div class="text-xs font-semibold uppercase tracking-wider text-rose-600 dark:text-rose-400">Overdue</div>
+                <div class="mt-2 text-3xl font-extrabold text-rose-600 dark:text-rose-400">{{ $kpis['overdue_followups'] }}</div>
+                <div class="mt-1 text-xs text-slate-500">Needs rescheduling / call</div>
+            </button>
 
-            <div class="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm">
-                <div class="text-xs font-semibold uppercase tracking-wider text-teal-600 dark:text-teal-400">Pending CRM Follow-Ups</div>
-                <div class="mt-2 text-3xl font-extrabold text-teal-600 dark:text-teal-400">{{ $kpis['pending_crm_followups'] }}</div>
-                <div class="mt-1 text-xs text-slate-500">Open call follow-ups in CRM</div>
-            </div>
+            <button wire:click="setFollowUpScope('upcoming')" type="button" class="text-left p-5 rounded-3xl bg-white dark:bg-slate-900 border transition shadow-sm {{ $followUpScope === 'upcoming' ? 'border-2 border-amber-500 ring-2 ring-amber-500/15' : 'border-slate-200/80 dark:border-slate-800 hover:border-amber-400' }}">
+                <div class="text-xs font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400">Upcoming</div>
+                <div class="mt-2 text-3xl font-extrabold text-amber-600 dark:text-amber-400">{{ $kpis['upcoming_followups'] }}</div>
+                <div class="mt-1 text-xs text-slate-500">{{ $kpis['armed_callbacks'] }} armed auto-call(s)</div>
+            </button>
+
+            <button wire:click="setFollowUpScope('completed')" type="button" class="text-left p-5 rounded-3xl bg-white dark:bg-slate-900 border transition shadow-sm {{ $followUpScope === 'completed' ? 'border-2 border-emerald-500 ring-2 ring-emerald-500/15' : 'border-slate-200/80 dark:border-slate-800 hover:border-emerald-400' }}">
+                <div class="text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">Completed</div>
+                <div class="mt-2 text-3xl font-extrabold text-emerald-600 dark:text-emerald-400">{{ $kpis['completed_followups'] }}</div>
+                <div class="mt-1 text-xs text-slate-500">Finished CRM follow-ups</div>
+            </button>
         </div>
 
-        <!-- ARMED AUTO-DIAL QUEUE & CRM FOLLOW-UP RESCHEDULER STRIP -->
-        @if ($armedCalls->isNotEmpty() || ! empty($pendingCrmFollowUps))
-            <div class="grid grid-cols-1 xl:grid-cols-2 gap-6">
-                <!-- Left: Armed Scheduled / Rescheduled Auto-Calls -->
-                <div class="p-6 rounded-3xl bg-white dark:bg-slate-900 border-2 border-indigo-500/30 dark:border-indigo-500/40 shadow-sm space-y-4">
-                    <div class="flex items-center justify-between">
-                        <div>
-                            <h2 class="text-base font-bold text-slate-900 dark:text-white">Armed Scheduled & Rescheduled AI Calls ({{ $armedCalls->count() }})</h2>
-                            <p class="text-xs text-slate-500">Your 4G VoLTE Voice Worker automatically dials each call when its IST time arrives.</p>
-                        </div>
-                    </div>
-
-                    @if ($armedCalls->isNotEmpty())
-                        <div class="space-y-2.5 max-h-64 overflow-y-auto pr-1">
-                            @foreach ($armedCalls as $sc)
-                                <div class="p-3.5 rounded-2xl bg-indigo-50/60 dark:bg-indigo-950/40 border border-indigo-200/70 dark:border-indigo-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                                    <div class="min-w-0">
-                                        <div class="flex flex-wrap items-center gap-2">
-                                            <span class="text-xs font-extrabold text-indigo-700 dark:text-indigo-300">
-                                                ⏰ {{ $sc->scheduled_for?->timezone('Asia/Kolkata')->format('d M, h:i A') }} IST
-                                            </span>
-                                            <span class="text-[11px] text-slate-500">({{ $sc->scheduled_for?->diffForHumans() }})</span>
-                                        </div>
-                                        <div class="text-sm font-bold text-slate-900 dark:text-white mt-0.5 truncate">
-                                            {{ $sc->contact_name ?: 'CRM Client' }} <span class="font-mono text-xs font-normal text-slate-500">({{ $sc->phone_number }})</span>
-                                        </div>
-                                        <div class="text-[11px] text-slate-600 dark:text-slate-400 truncate">{{ $sc->context_notes }}</div>
-                                    </div>
-
-                                    <div class="flex flex-wrap items-center gap-1.5 shrink-0">
-                                        <button wire:click="dialArmedCallNow({{ $sc->id }})" type="button" class="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">
-                                            Call Now
-                                        </button>
-                                        <button wire:click="quickShiftArmedCall({{ $sc->id }}, 30)" type="button" class="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold">
-                                            +30m
-                                        </button>
-                                        <button wire:click="quickShiftArmedCall({{ $sc->id }}, 120)" type="button" class="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold">
-                                            +2h
-                                        </button>
-                                        <button wire:click="cancelArmedCall({{ $sc->id }})" type="button" class="px-2 py-1.5 text-xs font-semibold text-rose-600 hover:underline">
-                                            Cancel
-                                        </button>
-                                    </div>
-                                </div>
-                            @endforeach
-                        </div>
-                    @else
-                        <div class="py-8 text-center text-xs text-slate-500">
-                            No armed callbacks queued right now. Schedule a call on any client or let the AI reschedule automatically when a client asks for a callback!
-                        </div>
-                    @endif
+        <!-- LIVE CRM FOLLOW-UPS & CALL RESCHEDULER HUB (Today | Overdue | Upcoming | Completed) -->
+        <div class="p-6 sm:p-7 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm space-y-5">
+            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div>
+                    <h2 class="text-lg font-bold text-slate-900 dark:text-white">CRM Follow-Ups & Call Rescheduler</h2>
+                    <p class="text-xs text-slate-500 mt-0.5">Live follow-ups from <strong>crm.infoleena.com</strong> — reschedule in 1 click and the 4G AI Voice Agent will automatically call at the rescheduled time.</p>
                 </div>
 
-                <!-- Right: Pending Call Follow-Ups Live from crm.infoleena.com -->
-                <div class="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm space-y-4">
-                    <div>
-                        <h2 class="text-base font-bold text-slate-900 dark:text-white">Pending Call Follow-Ups in crm.infoleena.com</h2>
-                        <p class="text-xs text-slate-500">Reschedule any pending CRM follow-up to arm automatic AI calling at the new time.</p>
-                    </div>
-
-                    <div class="space-y-2.5 max-h-64 overflow-y-auto pr-1">
-                        @forelse ($pendingCrmFollowUps as $fu)
-                            @php
-                                $fuClient = $fu['client'] ?? [];
-                                $fuClientId = (int) ($fu['client_id'] ?? ($fuClient['id'] ?? 0));
-                                $fuDue = ! empty($fu['due_at']) ? \Carbon\Carbon::parse($fu['due_at'])->timezone('Asia/Kolkata') : null;
-                            @endphp
-                            <div class="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                                <div class="min-w-0">
-                                    <div class="flex items-center gap-2 text-xs">
-                                        <span class="font-bold text-slate-900 dark:text-white truncate">{{ $fuClient['name'] ?? 'Client #'.$fuClientId }}</span>
-                                        <span class="font-mono text-slate-500">{{ $fuClient['mobile'] ?? '' }}</span>
-                                    </div>
-                                    <div class="text-[11px] text-slate-600 dark:text-slate-400 truncate mt-0.5">{{ $fu['purpose'] ?? 'Call follow-up' }}</div>
-                                    @if ($fuDue)
-                                        <div class="text-[11px] {{ $fuDue->isPast() ? 'text-amber-600 dark:text-amber-400 font-semibold' : 'text-indigo-600 dark:text-indigo-400' }}">
-                                            CRM Due: {{ $fuDue->format('d M Y, h:i A') }} IST ({{ $fuDue->diffForHumans() }})
-                                        </div>
-                                    @endif
-                                </div>
-
-                                @if ($fuClientId > 0)
-                                    <div class="flex items-center gap-1.5 shrink-0">
-                                        <button
-                                            wire:click="callClientNow({{ $fuClientId }}, {{ (int) $fu['id'] }})"
-                                            type="button"
-                                            class="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
-                                        >
-                                            Call Now
-                                        </button>
-                                        <button
-                                            wire:click="openInteractions({{ $fuClientId }}, {{ (int) $fu['id'] }}, '{{ addslashes((string) ($fu['purpose'] ?? 'Follow-up Call')) }}')"
-                                            type="button"
-                                            class="px-2.5 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-100"
-                                        >
-                                            Reschedule & Auto-Call
-                                        </button>
-                                    </div>
-                                @endif
-                            </div>
-                        @empty
-                            <div class="py-8 text-center text-xs text-slate-500">No pending call follow-ups in crm.infoleena.com.</div>
-                        @endforelse
-                    </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <label for="fu_channel_filter" class="sr-only">Filter follow-up channel</label>
+                    <select wire:model.live="followUpChannel" id="fu_channel_filter" name="followUpChannel" class="rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-950 text-xs">
+                        <option value="">All Channels (Calls, WA, SMS...)</option>
+                        <option value="call">Phone Calls Only</option>
+                        <option value="whatsapp">WhatsApp Only</option>
+                    </select>
                 </div>
             </div>
-        @endif
+
+            <!-- Scope Tabs: Today | Overdue | Upcoming | Completed -->
+            @php
+                $scopeTabs = [
+                    'today' => ['label' => 'Today', 'count' => $followUpCounts['today'] ?? 0, 'badge' => 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300'],
+                    'overdue' => ['label' => 'Overdue', 'count' => $followUpCounts['overdue'] ?? 0, 'badge' => 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'],
+                    'upcoming' => ['label' => 'Upcoming', 'count' => $followUpCounts['upcoming'] ?? 0, 'badge' => 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'],
+                    'completed' => ['label' => 'Completed', 'count' => $followUpCounts['completed'] ?? 0, 'badge' => 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'],
+                ];
+            @endphp
+            <div class="flex items-center gap-2 overflow-x-auto border-b border-slate-200 dark:border-slate-800 pb-3" role="group" aria-label="CRM follow-up schedule tabs">
+                @foreach ($scopeTabs as $scKey => $scMeta)
+                    @php $isActiveTab = $followUpScope === $scKey; @endphp
+                    <button
+                        wire:click="setFollowUpScope('{{ $scKey }}')"
+                        type="button"
+                        aria-pressed="{{ $isActiveTab ? 'true' : 'false' }}"
+                        class="flex-none inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold border transition {{ $isActiveTab ? 'bg-slate-900 text-white border-slate-900 dark:bg-indigo-600 dark:border-indigo-500 shadow-sm' : 'bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-200/80 dark:border-slate-800 hover:border-indigo-400' }}"
+                    >
+                        <span>{{ $scMeta['label'] }}</span>
+                        <span class="px-2 py-0.5 rounded-full text-[11px] {{ $isActiveTab ? 'bg-white/20 text-white' : $scMeta['badge'] }}">
+                            {{ $scMeta['count'] }}
+                        </span>
+                    </button>
+                @endforeach
+            </div>
+
+            <!-- Armed Auto-Dial Banner (if any callbacks are armed) -->
+            @if ($armedCalls->isNotEmpty())
+                <div class="p-4 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/70 space-y-2.5">
+                    <div class="text-xs font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+                        ⏰ Armed Automatic 4G AI Callbacks ({{ $armedCalls->count() }})
+                    </div>
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                        @foreach ($armedCalls as $sc)
+                            <div class="p-3 rounded-xl bg-white dark:bg-slate-900 border border-indigo-200/70 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+                                <div class="min-w-0">
+                                    <div class="font-bold text-slate-900 dark:text-white truncate">
+                                        {{ $sc->contact_name ?: 'CRM Client' }} <span class="font-mono font-normal text-slate-500">({{ $sc->phone_number }})</span>
+                                    </div>
+                                    <div class="text-[11px] text-indigo-600 dark:text-indigo-400 font-semibold">
+                                        Auto-dials {{ $sc->scheduled_for?->timezone('Asia/Kolkata')->format('d M, h:i A') }} IST ({{ $sc->scheduled_for?->diffForHumans() }})
+                                    </div>
+                                </div>
+                                <div class="flex items-center gap-1 shrink-0">
+                                    <button wire:click="dialArmedCallNow({{ $sc->id }})" type="button" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-bold text-[11px]">Call Now</button>
+                                    <button wire:click="quickShiftArmedCall({{ $sc->id }}, 30)" type="button" class="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold text-[11px]">+30m</button>
+                                    <button wire:click="cancelArmedCall({{ $sc->id }})" type="button" class="px-1.5 py-1 text-rose-600 font-semibold text-[11px] hover:underline">✕</button>
+                                </div>
+                            </div>
+                        @endforeach
+                    </div>
+                </div>
+            @endif
+
+            <!-- Selected Scope Follow-Ups Table / Cards -->
+            <div class="space-y-2.5 max-h-96 overflow-y-auto pr-1">
+                @forelse ($followUpItems as $fu)
+                    @php
+                        $fuId = (int) ($fu['id'] ?? 0);
+                        $fuClient = $fu['client'] ?? [];
+                        $fuClientId = (int) ($fu['client_id'] ?? ($fuClient['id'] ?? 0));
+                        $fuName = (string) ($fuClient['name'] ?? ('Client #'.$fuClientId));
+                        $fuPhone = (string) ($fuClient['mobile'] ?? ($fuClient['whatsapp_number'] ?? ''));
+                        $fuPurpose = (string) ($fu['purpose'] ?? 'Follow-up Call');
+                        $fuDue = ! empty($fu['due_at']) ? \Carbon\Carbon::parse($fu['due_at'])->timezone('Asia/Kolkata') : null;
+                        $fuCompletedAt = ! empty($fu['completed_at']) ? \Carbon\Carbon::parse($fu['completed_at'])->timezone('Asia/Kolkata') : null;
+                        $isDone = ($fu['status'] ?? '') === 'done' || $followUpScope === 'completed';
+                    @endphp
+                    <div class="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                        <div class="min-w-0 space-y-1">
+                            <div class="flex flex-wrap items-center gap-2 text-xs">
+                                <span class="px-2 py-0.5 rounded-md font-bold uppercase text-[10px] bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300">
+                                    {{ $fu['channel'] ?? 'call' }}
+                                </span>
+                                <span class="text-sm font-bold text-slate-900 dark:text-white">{{ $fuName }}</span>
+                                @if ($fuPhone)
+                                    <span class="font-mono text-slate-500">({{ $fuPhone }})</span>
+                                @endif
+                                @if ($isDone)
+                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">COMPLETED ✓</span>
+                                @elseif ($followUpScope === 'overdue')
+                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300">OVERDUE</span>
+                                @elseif ($followUpScope === 'today')
+                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300">DUE TODAY</span>
+                                @else
+                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">UPCOMING</span>
+                                @endif
+                            </div>
+
+                            <div class="text-xs font-medium text-slate-700 dark:text-slate-300">{{ $fuPurpose }}</div>
+
+                            @if (! empty($fu['remarks']))
+                                <div class="text-[11px] text-slate-500 line-clamp-1">{{ $fu['remarks'] }}</div>
+                            @endif
+
+                            <div class="text-[11px] text-slate-500">
+                                @if ($isDone && $fuCompletedAt)
+                                    Completed: <strong class="text-emerald-600 dark:text-emerald-400">{{ $fuCompletedAt->format('d M Y, h:i A') }} IST</strong> ({{ $fuCompletedAt->diffForHumans() }})
+                                @elseif ($fuDue)
+                                    Scheduled: <strong class="{{ $fuDue->isPast() ? 'text-rose-600 dark:text-rose-400' : 'text-indigo-600 dark:text-indigo-400' }}">{{ $fuDue->format('d M Y, h:i A') }} IST</strong> ({{ $fuDue->diffForHumans() }})
+                                @endif
+                            </div>
+                        </div>
+
+                        <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                            @if ($fuClientId > 0)
+                                <button
+                                    wire:click="callClientNow({{ $fuClientId }}, {{ $isDone ? 'null' : $fuId }})"
+                                    type="button"
+                                    class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
+                                >
+                                    {{ $isDone ? 'Call Again' : 'Call Now' }}
+                                </button>
+                            @endif
+
+                            @if (! $isDone && $fuId > 0)
+                                <button
+                                    wire:click="quickRescheduleCrmFollowUp({{ $fuId }}, '30m', {{ $fuClientId }}, '{{ addslashes($fuName) }}', '{{ addslashes($fuPhone) }}', '{{ addslashes($fuPurpose) }}')"
+                                    type="button"
+                                    class="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:border-indigo-500"
+                                    title="Reschedule +30 mins & arm auto-call"
+                                >
+                                    +30m
+                                </button>
+                                <button
+                                    wire:click="quickRescheduleCrmFollowUp({{ $fuId }}, '2h', {{ $fuClientId }}, '{{ addslashes($fuName) }}', '{{ addslashes($fuPhone) }}', '{{ addslashes($fuPurpose) }}')"
+                                    type="button"
+                                    class="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:border-indigo-500"
+                                    title="Reschedule +2 hours & arm auto-call"
+                                >
+                                    +2h
+                                </button>
+                                <button
+                                    wire:click="quickRescheduleCrmFollowUp({{ $fuId }}, 'tomorrow_11am', {{ $fuClientId }}, '{{ addslashes($fuName) }}', '{{ addslashes($fuPhone) }}', '{{ addslashes($fuPurpose) }}')"
+                                    type="button"
+                                    class="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:border-indigo-500"
+                                >
+                                    Tomorrow 11 AM
+                                </button>
+                                @if ($fuClientId > 0)
+                                    <button
+                                        wire:click="openInteractions({{ $fuClientId }}, {{ $fuId }}, '{{ addslashes($fuPurpose) }}')"
+                                        type="button"
+                                        class="px-2.5 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-100"
+                                    >
+                                        Custom Time
+                                    </button>
+                                @endif
+                                <button
+                                    wire:click="markCrmFollowUpDone({{ $fuId }})"
+                                    type="button"
+                                    class="px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-xs font-bold hover:bg-emerald-100"
+                                >
+                                    Done ✓
+                                </button>
+                            @elseif ($fuClientId > 0)
+                                <button
+                                    wire:click="openInteractions({{ $fuClientId }})"
+                                    type="button"
+                                    class="px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 text-xs font-semibold"
+                                >
+                                    Schedule Next Call
+                                </button>
+                            @endif
+                        </div>
+                    </div>
+                @empty
+                    <div class="py-10 text-center text-xs text-slate-500">
+                        No <strong>{{ ucfirst($followUpScope) }}</strong> follow-ups in crm.infoleena.com right now.
+                    </div>
+                @endforelse
+            </div>
+        </div>
 
         <!-- ACTIVE CLIENT INTERACTIONS & CALL RESCHEDULER WORKSPACE -->
         @if ($activeClient)

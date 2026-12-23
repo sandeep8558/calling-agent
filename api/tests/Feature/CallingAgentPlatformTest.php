@@ -571,4 +571,85 @@ class CallingAgentPlatformTest extends TestCase
             ->assertJsonPath('next_outbound_call.id', $scheduledCall->id)
             ->assertJsonPath('next_outbound_call.phone_number', '6378265741');
     }
+
+    public function test_crm_clients_page_renders_today_overdue_upcoming_and_completed_followup_tabs(): void
+    {
+        Http::fake([
+            'https://crm.infoleena.com/api/follow-ups*' => function (\Illuminate\Http\Client\Request $req) {
+                if ($req->method() === 'POST' && str_contains($req->url(), '/reschedule')) {
+                    return Http::response([
+                        'status' => true,
+                        'follow_up' => ['id' => 99, 'client_id' => 3, 'purpose' => 'Rescheduled CRM Follow-up Call'],
+                    ], 200);
+                }
+                if ($req->method() === 'POST' && str_contains($req->url(), '/complete')) {
+                    return Http::response(['status' => true], 200);
+                }
+
+                parse_str((string) parse_url($req->url(), PHP_URL_QUERY), $q);
+                $sc = $q['scope'] ?? 'today';
+                $totals = ['today' => 2, 'overdue' => 16, 'upcoming' => 1, 'completed' => 4];
+
+                return Http::response([
+                    'status' => true,
+                    'follow_ups' => [
+                        'total' => $totals[$sc] ?? 0,
+                        'data' => [
+                            [
+                                'id' => 15,
+                                'client_id' => 3,
+                                'channel' => 'call',
+                                'purpose' => "Follow-up item ({$sc})",
+                                'status' => $sc === 'completed' ? 'done' : 'pending',
+                                'due_at' => now()->toIso8601String(),
+                                'completed_at' => $sc === 'completed' ? now()->toIso8601String() : null,
+                                'client' => ['id' => 3, 'name' => 'Mirza Turf', 'mobile' => '9594781364'],
+                            ],
+                        ],
+                    ],
+                ], 200);
+            },
+            'https://crm.infoleena.com/api/clients*' => Http::response([
+                'status' => true,
+                'clients' => ['total' => 21, 'data' => []],
+            ], 200),
+            'https://crm.infoleena.com/api/*' => Http::response(['status' => true], 200),
+        ]);
+
+        $this->seed();
+        $user = User::where('mobile', '9664588677')->firstOrFail();
+        AiSetting::current()->update([
+            'crm_base_url' => 'https://crm.infoleena.com',
+            'crm_api_token' => 'crm_tok_tabs',
+        ]);
+
+        $lw = \Livewire\Livewire::actingAs($user)
+            ->test(\App\Livewire\CrmClientsManager::class)
+            ->assertSee('Today')
+            ->assertSee('Overdue')
+            ->assertSee('Upcoming')
+            ->assertSee('Completed')
+            ->assertSee('Follow-up item (today)')
+            ->call('setFollowUpScope', 'overdue')
+            ->assertSee('Follow-up item (overdue)')
+            ->call('setFollowUpScope', 'upcoming')
+            ->assertSee('Follow-up item (upcoming)')
+            ->call('setFollowUpScope', 'completed')
+            ->assertSee('Follow-up item (completed)');
+
+        // Quick 1-click reschedule from Overdue -> arms scheduled CallLog
+        $lw->call('quickRescheduleCrmFollowUp', 15, '2h', 3, 'Mirza Turf', '9594781364', 'Call Mirza Turf');
+        $this->assertDatabaseHas('call_logs', [
+            'crm_client_id' => 3,
+            'crm_followup_id' => 99,
+            'status' => 'scheduled',
+        ]);
+
+        // 1-click mark follow-up Completed -> cancels armed CallLog & updates CRM
+        $lw->call('markCrmFollowUpDone', 99);
+        $this->assertDatabaseHas('call_logs', [
+            'crm_followup_id' => 99,
+            'status' => 'completed',
+        ]);
+    }
 }

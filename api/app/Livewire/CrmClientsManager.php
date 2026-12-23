@@ -20,6 +20,8 @@ class CrmClientsManager extends Component
     public string $bandFilter = '';
     public string $sourceIdFilter = '';
     public string $statusIdFilter = '';
+    public string $followUpScope = 'today'; // today | overdue | upcoming | completed
+    public string $followUpChannel = ''; // '' = all channels, 'call' = calls only
 
     public bool $showForm = false;
     public bool $showCrmConnect = false;
@@ -79,6 +81,73 @@ class CrmClientsManager extends Component
         $this->selectedAgentId = $defaultAgentId;
         $this->schedule_agent_id = $defaultAgentId;
         $this->schedule_due_at = now('Asia/Kolkata')->addHour()->format('Y-m-d\TH:i');
+    }
+
+    public function setFollowUpScope(string $scope): void
+    {
+        if (in_array($scope, ['today', 'overdue', 'upcoming', 'completed'], true)) {
+            $this->followUpScope = $scope;
+        }
+    }
+
+    public function quickRescheduleCrmFollowUp(
+        int $followUpId,
+        string $preset,
+        int $crmClientId = 0,
+        string $clientName = '',
+        string $rawPhone = '',
+        string $purpose = ''
+    ): void {
+        $now = now('Asia/Kolkata');
+        $newDue = match ($preset) {
+            '30m' => $now->copy()->addMinutes(30),
+            '2h' => $now->copy()->addHours(2),
+            'today_6pm' => $now->hour < 18 ? $now->copy()->setTime(18, 0) : $now->copy()->addDay()->setTime(18, 0),
+            'tomorrow_11am' => $now->copy()->addDay()->setTime(11, 0),
+            default => $now->copy()->addHour(),
+        };
+
+        app(InfoleenaCrmService::class)->rescheduleCallFollowUp(
+            followUpId: $followUpId,
+            newDueAt: $newDue,
+            remarks: "Rescheduled from Calling Agent to {$newDue->format('d M Y, h:i A')} IST",
+            crmClientId: $crmClientId ?: null,
+            clientName: $clientName ?: null,
+            rawPhone: $rawPhone ?: null,
+            purpose: $purpose ?: 'Rescheduled CRM Follow-up Call',
+            voiceAgentId: $this->selectedAgentId,
+            initiatedBy: Auth::id()
+        );
+
+        $this->followUpScope = $newDue->isToday() ? 'today' : 'upcoming';
+        session()->flash('msg', "Rescheduled '{$clientName}' to {$newDue->format('d M Y, h:i A')} IST in crm.infoleena.com & armed automatic AI call!");
+    }
+
+    public function markCrmFollowUpDone(int $followUpId): void
+    {
+        $ok = app(InfoleenaCrmService::class)->completeFollowUp($followUpId, [
+            'log_communication' => true,
+            'remarks' => 'Marked completed from CallingAgent Follow-Up Schedule.',
+            'outcome' => 'completed',
+        ]);
+
+        if ($ok) {
+            // Also cancel any pending armed auto-call tied to this follow-up since it's already done
+            CallLog::query()
+                ->where('crm_followup_id', $followUpId)
+                ->whereIn('status', ['scheduled', 'queued'])
+                ->update([
+                    'status' => 'completed',
+                    'outcome' => 'completed',
+                    'should_hangup' => true,
+                    'summary' => 'CRM follow-up marked completed.',
+                    'ended_at' => now(),
+                ]);
+
+            session()->flash('msg', "Follow-up #{$followUpId} marked Completed on crm.infoleena.com!");
+        } else {
+            session()->flash('err', "Could not mark follow-up #{$followUpId} completed on crm.infoleena.com.");
+        }
     }
 
     public function toggleAutoDialFollowUps(): void
@@ -479,8 +548,11 @@ class CrmClientsManager extends Component
             : ['total' => 0, 'items' => [], 'error' => null];
 
         $masters = $configured ? $crm->getMasters() : ['statuses' => [], 'sources' => [], 'categories' => []];
-        $pendingCrmFollowUps = $configured ? array_slice($crm->fetchFollowUps('pending', 'call', 25), 0, 12) : [];
+        $followUpOverview = $configured
+            ? $crm->fetchFollowUpsWithCounts($this->followUpScope, $this->followUpChannel ?: null)
+            : ['scope' => $this->followUpScope, 'items' => [], 'counts' => ['today' => 0, 'overdue' => 0, 'upcoming' => 0, 'completed' => 0]];
 
+        // Auto-select 'overdue' on initial load ONLY if today has 0 items and overdue has items? No — keep 'today' default and show counts clearly on all 4 tabs!
         $armedCalls = CallLog::with('agent')
             ->where('direction', 'outbound')
             ->where('status', 'scheduled')
@@ -489,6 +561,7 @@ class CrmClientsManager extends Component
             ->get();
 
         $items = collect($liveResult['items'] ?? []);
+        $fuCounts = $followUpOverview['counts'];
 
         return view('livewire.crm-clients-manager', [
             'clients' => $items,
@@ -498,15 +571,18 @@ class CrmClientsManager extends Component
             'crmConfigured' => $configured,
             'crmStatuses' => $masters['statuses'],
             'crmSources' => $masters['sources'],
-            'pendingCrmFollowUps' => $pendingCrmFollowUps,
+            'followUpItems' => $followUpOverview['items'],
+            'followUpCounts' => $fuCounts,
             'armedCalls' => $armedCalls,
             'agents' => VoiceAgent::query()->where('is_active', true)->get(),
             'languageOptions' => IndianLanguages::options(),
             'kpis' => [
                 'total' => $liveResult['total'] ?? $items->count(),
-                'warm_or_hot' => $items->whereIn('conversion_band', ['Hot', 'Warm'])->count(),
+                'today_followups' => $fuCounts['today'] ?? 0,
+                'overdue_followups' => $fuCounts['overdue'] ?? 0,
+                'upcoming_followups' => $fuCounts['upcoming'] ?? 0,
+                'completed_followups' => $fuCounts['completed'] ?? 0,
                 'armed_callbacks' => $armedCalls->count(),
-                'pending_crm_followups' => count($pendingCrmFollowUps),
             ],
         ]);
     }

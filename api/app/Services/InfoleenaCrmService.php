@@ -7,6 +7,7 @@ use App\Models\CallLog;
 use App\Models\VoiceAgent;
 use Carbon\Carbon;
 use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\Client\Pool;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -357,6 +358,69 @@ class InfoleenaCrmService
         }
 
         return null;
+    }
+
+    /**
+     * Fetch follow-ups for the selected scope ('today', 'overdue', 'upcoming', 'completed')
+     * along with live counts across all four scopes concurrently from crm.infoleena.com.
+     */
+    public function fetchFollowUpsWithCounts(string $activeScope = 'today', ?string $channel = null): array
+    {
+        $validScopes = ['today', 'overdue', 'upcoming', 'completed'];
+        $scope = in_array($activeScope, $validScopes, true) ? $activeScope : 'today';
+        $empty = [
+            'scope' => $scope,
+            'items' => [],
+            'counts' => ['today' => 0, 'overdue' => 0, 'upcoming' => 0, 'completed' => 0],
+        ];
+
+        try {
+            $token = $this->resolveToken();
+            if (! $token) {
+                return $empty;
+            }
+
+            $baseUrl = $this->baseUrl();
+            $responses = Http::pool(function (Pool $pool) use ($validScopes, $scope, $channel, $token, $baseUrl) {
+                $reqs = [];
+                foreach ($validScopes as $sc) {
+                    $reqs[$sc] = $pool->as($sc)
+                        ->timeout(10)
+                        ->acceptJson()
+                        ->withToken($token)
+                        ->get("{$baseUrl}/api/follow-ups", array_filter([
+                            'scope' => $sc,
+                            'channel' => $channel,
+                            'per_page' => $sc === $scope ? 50 : 1,
+                        ]));
+                }
+
+                return $reqs;
+            });
+
+            $counts = ['today' => 0, 'overdue' => 0, 'upcoming' => 0, 'completed' => 0];
+            $items = [];
+
+            foreach ($validScopes as $sc) {
+                $r = $responses[$sc] ?? null;
+                if ($r instanceof Response && $r->successful()) {
+                    $counts[$sc] = (int) data_get($r->json(), 'follow_ups.total', 0);
+                    if ($sc === $scope) {
+                        $items = data_get($r->json(), 'follow_ups.data', []) ?: [];
+                    }
+                }
+            }
+
+            return [
+                'scope' => $scope,
+                'items' => $items,
+                'counts' => $counts,
+            ];
+        } catch (\Throwable $e) {
+            Log::warning('InfoleenaCrmService fetchFollowUpsWithCounts failed: '.$e->getMessage());
+
+            return $empty;
+        }
     }
 
     /**
