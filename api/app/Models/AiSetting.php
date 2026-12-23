@@ -22,6 +22,8 @@ class AiSetting extends Model
         'turf_api_base_url',
         'crm_intake_url',
         'turf_webhook_key',
+        'google_client_id',
+        'google_client_secret',
         'auto_sync_turf_webhooks',
         'modem_connected',
         'modem_device_name',

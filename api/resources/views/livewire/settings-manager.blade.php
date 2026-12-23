@@ -108,6 +108,27 @@
                         </label>
                     </div>
 
+                    <div class="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-4">
+                        <div class="flex items-center justify-between">
+                            <h3 class="text-sm font-bold text-slate-900 dark:text-white">Google Contacts OAuth 2.0 (Multi-Account Sync)</h3>
+                            <a href="{{ route('contacts') }}" wire:navigate class="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline">Manage Connected Accounts →</a>
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div>
+                                <x-input-label for="google_client_id" value="Google OAuth Client ID" />
+                                <x-text-input wire:model="google_client_id" id="google_client_id" type="text" class="mt-1 block w-full font-mono text-xs" placeholder="xxxx.apps.googleusercontent.com" />
+                            </div>
+                            <div>
+                                <x-input-label for="google_client_secret" value="Google OAuth Client Secret" />
+                                <x-text-input wire:model="google_client_secret" id="google_client_secret" type="password" class="mt-1 block w-full font-mono text-xs" placeholder="GOCSPX-..." />
+                            </div>
+                        </div>
+                        <div class="text-xs text-slate-500">
+                            Authorized Redirect URI (add in Google Cloud Console → People API enabled):
+                            <code class="ms-1 px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-950 font-mono text-[11px] select-all">{{ route('google-contacts.callback') }}</code>
+                        </div>
+                    </div>
+
                     <div class="pt-1">
                         <label class="inline-flex items-center gap-2.5 cursor-pointer text-sm font-medium">
                             <input wire:model="auto_answer_inbound" type="checkbox" class="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500">

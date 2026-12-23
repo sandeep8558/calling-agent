@@ -184,6 +184,100 @@ class CallingAgentPlatformTest extends TestCase
         $this->assertStringContainsString('Dange Sports Turf', $task->report_json['executive_summary']);
     }
 
+    public function test_multiple_google_accounts_can_connect_and_sync_google_contacts(): void
+    {
+        Http::fake([
+            'https://oauth2.googleapis.com/token' => Http::sequence()
+                ->push(['access_token' => 'tok_acc_1', 'refresh_token' => 'ref_acc_1', 'expires_in' => 3600], 200)
+                ->push(['access_token' => 'tok_acc_2', 'refresh_token' => 'ref_acc_2', 'expires_in' => 3600], 200),
+            'https://openidconnect.googleapis.com/v1/userinfo' => Http::sequence()
+                ->push(['sub' => 'g_101', 'email' => 'sandeep.personal@gmail.com', 'name' => 'Sandeep Personal'], 200)
+                ->push(['sub' => 'g_202', 'email' => 'sales@infoleena.com', 'name' => 'Infoleena Sales'], 200),
+            'https://people.googleapis.com/v1/contactGroups*' => Http::response([
+                'contactGroups' => [
+                    ['resourceName' => 'contactGroups/g1', 'groupType' => 'USER_CONTACT_GROUP', 'formattedName' => 'Turf Leads'],
+                ],
+            ], 200),
+            'https://people.googleapis.com/v1/people/me/connections*' => Http::sequence()
+                ->push([
+                    'connections' => [
+                        [
+                            'resourceName' => 'people/c1',
+                            'names' => [['displayName' => 'Vikram Deshmukh']],
+                            'phoneNumbers' => [['canonicalForm' => '+919820112233']],
+                            'organizations' => [['name' => 'Thane Arena']],
+                            'memberships' => [['contactGroupMembership' => ['contactGroupResourceName' => 'contactGroups/g1']]],
+                        ],
+                    ],
+                    'nextSyncToken' => 'sync_tok_1',
+                ], 200)
+                ->push([
+                    'connections' => [
+                        [
+                            'resourceName' => 'people/c2',
+                            'names' => [['displayName' => 'Kiran Joshi']],
+                            'phoneNumbers' => [['value' => '09819445566']],
+                            'emailAddresses' => [['value' => 'kiran@turf.in']],
+                        ],
+                    ],
+                    'nextSyncToken' => 'sync_tok_2',
+                ], 200),
+            'https://generativelanguage.googleapis.com/*' => Http::response([
+                'candidates' => [[
+                    'content' => ['parts' => [[
+                        'text' => json_encode([
+                            'title' => 'Call Sales Google Contacts',
+                            'workflow_type' => 'marketing',
+                            'targets' => [],
+                        ]),
+                    ]]],
+                ]],
+            ], 200),
+        ]);
+
+        $this->seed();
+        $user = User::where('mobile', '9664588677')->firstOrFail();
+        AiSetting::current()->update([
+            'google_client_id' => 'test-client-id.apps.googleusercontent.com',
+            'google_client_secret' => 'GOCSPX-test-secret',
+        ]);
+
+        // Account #1 OAuth Redirect & Callback
+        $redir1 = $this->actingAs($user)->get('/google-contacts/connect?label=Personal');
+        $redir1->assertRedirect();
+        $this->assertStringContainsString('select_account', (string) $redir1->headers->get('Location'));
+        $state1 = session('google_oauth_state');
+
+        $this->actingAs($user)
+            ->get("/google-contacts/callback?code=code_1&state={$state1}")
+            ->assertRedirect(route('contacts'));
+
+        // Account #2 OAuth Redirect & Callback
+        $this->actingAs($user)->get('/google-contacts/connect?label=Work');
+        $state2 = session('google_oauth_state');
+
+        $this->actingAs($user)
+            ->get("/google-contacts/callback?code=code_2&state={$state2}")
+            ->assertRedirect(route('contacts'));
+
+        $this->assertSame(2, \App\Models\GoogleAccount::where('user_id', $user->id)->count());
+        $this->assertDatabaseHas('contacts', ['name' => 'Vikram Deshmukh', 'phone' => '9820112233']);
+        $this->assertDatabaseHas('contacts', ['name' => 'Kiran Joshi', 'phone' => '9819445566']);
+
+        $workAcc = \App\Models\GoogleAccount::where('email', 'sales@infoleena.com')->firstOrFail();
+        $this->assertSame('Work', $workAcc->account_label);
+        $this->assertSame(1, $workAcc->contacts_count);
+
+        // AI Task Planner can directly target contacts from a specific connected Google Account
+        $task = app(\App\Services\AiTaskPlannerService::class)->createPlan(
+            taskPrompt: 'Call all leads from my Work Google account to pitch our 30-day free trial.',
+            userId: $user->id,
+            selectedGoogleAccountIds: [$workAcc->id]
+        );
+        $this->assertSame(1, $task->total_calls);
+        $this->assertSame('9819445566', $task->plan_json['targets'][0]['phone']);
+    }
+
     public function test_turf_infoleena_onboarding_marketing_and_inbound_resolution_workflows(): void
     {
         Http::fake([

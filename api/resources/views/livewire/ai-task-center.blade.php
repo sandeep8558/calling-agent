@@ -57,9 +57,25 @@
 
                 <details class="group rounded-2xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800 p-4">
                     <summary class="cursor-pointer text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center justify-between">
-                        <span>Optional: Pick Saved CRM Contacts or Paste Additional Numbers (AI also auto-detects numbers & names in your prompt)</span>
+                        <span>Optional: Target Connected Google Accounts, Saved CRM Contacts, or Paste Numbers</span>
                         <span class="text-indigo-600 dark:text-indigo-400">Expand ▾</span>
                     </summary>
+
+                    @if ($googleAccounts->isNotEmpty())
+                        <div class="mt-4 pb-3 border-b border-slate-200 dark:border-slate-800">
+                            <div class="text-xs font-semibold text-slate-600 dark:text-slate-400 mb-2">Include All Contacts from Connected Google Account(s)</div>
+                            <div class="flex flex-wrap gap-3">
+                                @foreach ($googleAccounts as $gAcc)
+                                    <label class="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs cursor-pointer">
+                                        <input type="checkbox" wire:model="selected_google_account_ids" value="{{ $gAcc->id }}" class="rounded border-slate-300 text-indigo-600">
+                                        <span class="font-bold text-blue-600">G</span>
+                                        <span class="font-semibold">{{ $gAcc->displayLabel() }}</span>
+                                        <span class="text-slate-400">({{ $gAcc->contacts_count }})</span>
+                                    </label>
+                                @endforeach
+                            </div>
+                        </div>
+                    @endif
 
                     <div class="mt-4 grid grid-cols-1 lg:grid-cols-2 gap-4">
                         <div>

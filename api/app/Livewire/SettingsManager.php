@@ -24,6 +24,8 @@ class SettingsManager extends Component
     public string $turf_api_base_url = 'https://turf.infoleena.com';
     public string $crm_intake_url = 'https://crm.infoleena.com/api/webhooks/lead-intake';
     public string $turf_webhook_key = 'lits_crm_intake_2026';
+    public string $google_client_id = '';
+    public string $google_client_secret = '';
     public bool $auto_sync_turf_webhooks = true;
 
     public function mount(): void
@@ -42,6 +44,8 @@ class SettingsManager extends Component
         $this->turf_api_base_url = (string) ($s->turf_api_base_url ?: 'https://turf.infoleena.com');
         $this->crm_intake_url = (string) ($s->crm_intake_url ?: 'https://crm.infoleena.com/api/webhooks/lead-intake');
         $this->turf_webhook_key = (string) ($s->turf_webhook_key ?: 'lits_crm_intake_2026');
+        $this->google_client_id = (string) ($s->google_client_id ?: config('services.google.client_id') ?: '');
+        $this->google_client_secret = (string) ($s->google_client_secret ?: config('services.google.client_secret') ?: '');
         $this->auto_sync_turf_webhooks = (bool) $s->auto_sync_turf_webhooks;
     }
 
@@ -60,6 +64,8 @@ class SettingsManager extends Component
             'turf_api_base_url' => ['required', 'url', 'max:255'],
             'crm_intake_url' => ['nullable', 'url', 'max:255'],
             'turf_webhook_key' => ['nullable', 'string', 'max:150'],
+            'google_client_id' => ['nullable', 'string', 'max:255'],
+            'google_client_secret' => ['nullable', 'string', 'max:500'],
             'auto_sync_turf_webhooks' => ['boolean'],
         ]);
 

@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Api\BrowserVoiceController;
 use App\Http\Controllers\GitController;
+use App\Http\Controllers\GoogleContactsAuthController;
 use App\Livewire\AgentsManager;
 use App\Livewire\AiTaskCenter;
 use App\Livewire\BrowserStudio;
@@ -30,6 +31,10 @@ Route::middleware(['auth'])->group(function () {
     Route::post('/studio/session/start', [BrowserVoiceController::class, 'start'])->name('studio.start');
     Route::post('/studio/session/{callLog}/turn', [BrowserVoiceController::class, 'turn'])->name('studio.turn');
     Route::post('/studio/session/{callLog}/stop', [BrowserVoiceController::class, 'stop'])->name('studio.stop');
+
+    // Multi-Account Google Contacts OAuth 2.0 Flow
+    Route::get('/google-contacts/connect', [GoogleContactsAuthController::class, 'connect'])->name('google-contacts.connect');
+    Route::get('/google-contacts/callback', [GoogleContactsAuthController::class, 'callback'])->name('google-contacts.callback');
 
     // Git Self-Updater Diagnostic & Pull Routes
     Route::get('/git-info', [GitController::class, 'info'])->name('git.info');

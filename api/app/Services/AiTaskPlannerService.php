@@ -26,13 +26,29 @@ class AiTaskPlannerService
         string $taskPrompt,
         array $selectedContactIds = [],
         string $extraTargetsCsv = '',
-        ?int $userId = null
+        ?int $userId = null,
+        array $selectedGoogleAccountIds = []
     ): AiTask {
-        $contacts = Contact::query()->orderBy('name')->limit(100)->get();
+        $contacts = Contact::with('googleAccount')->orderBy('name')->limit(300)->get();
         $agents = VoiceAgent::query()->where('is_active', true)->get();
 
-        // Pre-resolve explicitly selected contacts and pasted CSV lines
+        // Pre-resolve explicitly selected Google Accounts, individual contacts, and pasted CSV lines
         $explicitTargets = [];
+        if (! empty($selectedGoogleAccountIds)) {
+            foreach ($contacts->whereIn('google_account_id', $selectedGoogleAccountIds) as $c) {
+                $key = $this->cleanPhoneKey($c->phone);
+                if (strlen($key) === 10) {
+                    $explicitTargets['p_'.$key] = [
+                        'contact_id' => $c->id,
+                        'name' => $c->name,
+                        'phone' => $c->phone,
+                        'language' => $c->preferred_language ?: 'Auto-Detect (All Indian Languages)',
+                        'context' => $c->context_notes ?: ($c->company ?: ''),
+                    ];
+                }
+            }
+        }
+
         if (! empty($selectedContactIds)) {
             foreach ($contacts->whereIn('id', $selectedContactIds) as $c) {
                 $explicitTargets['p_'.$this->cleanPhoneKey($c->phone)] = [
@@ -89,11 +105,12 @@ class AiTaskPlannerService
             }
         }
 
-        $contactsDirectoryForAi = $contacts->map(fn ($c) => [
+        $contactsDirectoryForAi = $contacts->take(120)->map(fn ($c) => [
             'id' => $c->id,
             'name' => $c->name,
             'phone' => $c->phone,
             'company' => $c->company,
+            'google_account' => $c->googleAccount?->displayLabel(),
             'tags' => $c->tags,
             'status' => $c->status,
             'notes' => $c->context_notes,

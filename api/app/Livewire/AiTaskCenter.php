@@ -4,6 +4,7 @@ namespace App\Livewire;
 
 use App\Models\AiTask;
 use App\Models\Contact;
+use App\Models\GoogleAccount;
 use App\Services\AiTaskPlannerService;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Layout;
@@ -14,6 +15,7 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 class AiTaskCenter extends Component
 {
     public string $task_prompt = '';
+    public array $selected_google_account_ids = [];
     public array $selected_contact_ids = [];
     public string $extra_targets_csv = '';
 
@@ -49,10 +51,11 @@ class AiTaskCenter extends Component
             taskPrompt: trim($this->task_prompt),
             selectedContactIds: array_map('intval', $this->selected_contact_ids),
             extraTargetsCsv: $this->extra_targets_csv,
-            userId: Auth::id()
+            userId: Auth::id(),
+            selectedGoogleAccountIds: array_map('intval', $this->selected_google_account_ids)
         );
 
-        $this->reset(['task_prompt', 'selected_contact_ids', 'extra_targets_csv']);
+        $this->reset(['task_prompt', 'selected_google_account_ids', 'selected_contact_ids', 'extra_targets_csv']);
         $this->selectTask($task->id);
         session()->flash('task_msg', 'AI Execution Plan ready! Review the strategy and script below, then click Approve & Execute Calls.');
     }
@@ -67,12 +70,13 @@ class AiTaskCenter extends Component
             taskPrompt: trim($this->task_prompt),
             selectedContactIds: array_map('intval', $this->selected_contact_ids),
             extraTargetsCsv: $this->extra_targets_csv,
-            userId: Auth::id()
+            userId: Auth::id(),
+            selectedGoogleAccountIds: array_map('intval', $this->selected_google_account_ids)
         );
 
         try {
             $planner->executeTask($task);
-            $this->reset(['task_prompt', 'selected_contact_ids', 'extra_targets_csv']);
+            $this->reset(['task_prompt', 'selected_google_account_ids', 'selected_contact_ids', 'extra_targets_csv']);
             $this->selectTask($task->id);
             session()->flash('task_msg', "AI Plan generated and {$task->total_calls} call(s) queued! The 4G Voice Worker is executing your mission now.");
         } catch (\Throwable $e) {
@@ -184,7 +188,8 @@ class AiTaskCenter extends Component
         }
 
         return view('livewire.ai-task-center', [
-            'contacts' => Contact::query()->orderBy('name')->limit(50)->get(),
+            'googleAccounts' => GoogleAccount::where('user_id', Auth::id())->orderBy('id')->get(),
+            'contacts' => Contact::with('googleAccount')->orderBy('name')->limit(80)->get(),
             'tasks' => AiTask::query()->latest()->limit(15)->get(),
             'activeTask' => $activeTask,
         ]);

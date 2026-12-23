@@ -3,11 +3,14 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Contact extends Model
 {
     protected $fillable = [
+        'google_account_id',
+        'google_resource_name',
         'name',
         'phone',
         'email',
@@ -24,6 +27,11 @@ class Contact extends Model
         return [
             'last_called_at' => 'datetime',
         ];
+    }
+
+    public function googleAccount(): BelongsTo
+    {
+        return $this->belongsTo(GoogleAccount::class);
     }
 
     public function callLogs(): HasMany
